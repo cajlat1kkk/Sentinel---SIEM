@@ -10,7 +10,7 @@ Unicode true
   !error "Define UNINSTALL_LIST as the generated list of owned installation files"
 !endif
 !ifndef VERSION
-  !define VERSION "0.3.0"
+  !define VERSION "0.4.0"
 !endif
 Name "Sentinel SIEM"
 OutFile "${OUTPUT}"

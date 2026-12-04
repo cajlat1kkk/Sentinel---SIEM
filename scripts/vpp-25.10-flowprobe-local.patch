@@ -1,0 +1,70 @@
+--- a/src/plugins/flowprobe/CMakeLists.txt
++++ b/src/plugins/flowprobe/CMakeLists.txt
+@@ -17,6 +17,7 @@
+   SOURCES
+   flowprobe.c
+   node.c
++  sentinel_local.c
+ 
+   API_FILES
+   flowprobe.api
+--- a/src/plugins/flowprobe/flowprobe.c
++++ b/src/plugins/flowprobe/flowprobe.c
+@@ -27,6 +27,7 @@
+ #include <vnet/plugin/plugin.h>
+ #include <vnet/udp/udp_local.h>
+ #include <flowprobe/flowprobe.h>
++extern int sentinel_flowprobe_send_frame (vlib_main_t *, vlib_frame_t *);
+ 
+ #include <vlibapi/api.h>
+ #include <vlibmemory/api.h>
+@@ -399,7 +400,8 @@
+ 			     u32 node_index)
+ {
++  int local = sentinel_flowprobe_send_frame (vlib_get_main (), f);
+   flowprobe_flush_callback_ip4 ();
+-  return f;
++  return local ? 0 : f;
+ }
+ 
+ vlib_frame_t *
+@@ -408,7 +410,8 @@
+ 			     u32 node_index)
+ {
++  int local = sentinel_flowprobe_send_frame (vlib_get_main (), f);
+   flowprobe_flush_callback_ip6 ();
+-  return f;
++  return local ? 0 : f;
+ }
+ 
+ vlib_frame_t *
+@@ -417,7 +420,8 @@
+ 			    u32 node_index)
+ {
++  int local = sentinel_flowprobe_send_frame (vlib_get_main (), f);
+   flowprobe_flush_callback_l2 ();
+-  return f;
++  return local ? 0 : f;
+ }
+ 
+ static int
+--- a/src/plugins/flowprobe/node.c
++++ b/src/plugins/flowprobe/node.c
+@@ -22,6 +22,7 @@
+ #include <vppinfra/xxhash.h>
+ #include <vppinfra/error.h>
+ #include <flowprobe/flowprobe.h>
++extern int sentinel_flowprobe_send_frame (vlib_main_t *, vlib_frame_t *);
+ #include <vnet/ip/ip6_packet.h>
+ #include <vnet/udp/udp_local.h>
+ #include <vlibmemory/api.h>
+@@ -646,7 +647,8 @@
+       f->n_vectors = 1;
+     }
+ 
+-  vlib_put_frame_to_node (vm, ip4_lookup_node.index, f);
++  if (!sentinel_flowprobe_send_frame (vm, f))
++    vlib_put_frame_to_node (vm, ip4_lookup_node.index, f);
+   vlib_node_increment_counter (vm, flowprobe_output_l2_node.index,
+ 			       FLOWPROBE_ERROR_EXPORTED_PACKETS, 1);
+ 

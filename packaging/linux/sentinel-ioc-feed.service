@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh Sentinel SIEM IOC threat intelligence feeds
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/share/doc/sentinel-siem/scripts/ioc-feed.py /etc/sentinel-server/ioc-feed.txt --config /etc/sentinel-server/console.json --source local-feed --ttl-hours 168
+

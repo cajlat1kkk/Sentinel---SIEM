@@ -1,0 +1,28 @@
+# Example systemd unit for running a dedicated passive network sensor (`siem-dpdk`)
+# writing normalized JSONL events for `siem-agent` (`jsonl_files`).
+#
+# Prerequisites:
+# 1. Dedicated SPAN / mirror port on the managed switch pointing to the sensor NIC.
+# 2. If using DPDK/VPP on RTL8168 (0000:04:00.0, 10ec:8168), follow docs/VPP_DPDK_R8169.md
+#    and NEVER bind the management Wi-Fi / iwlwifi interface or alter VPN/default routes.
+# 3. Configure /etc/sentinel-agent/config.json with:
+#      "jsonl_files": [{"path": "/var/log/sentinel/sensor.jsonl", "source": "dpdk-sensor"}]
+
+[Unit]
+Description=Sentinel SIEM Passive Network Sensor (Template)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/siem-dpdk --config /etc/sentinel-agent/sensor.json --output /var/log/sentinel/sensor.jsonl
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/log/sentinel
+
+[Install]
+WantedBy=multi-user.target
+

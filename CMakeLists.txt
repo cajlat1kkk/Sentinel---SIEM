@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SentinelSIEM VERSION 0.3.0 LANGUAGES CXX)
+project(SentinelSIEM VERSION 0.4.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -9,15 +9,26 @@ option(SIEM_WITH_DPDK "Build the native DPDK packet sensor" ON)
 option(SIEM_BUILD_TESTS "Build integration and unit tests" ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets Network Sql Concurrent)
 find_package(Qt6 6.4 QUIET COMPONENTS LinguistTools)
+if(NOT WIN32)
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+endif()
 add_library(siem_core STATIC
-  src/core/store.cpp src/core/collector.cpp src/core/scanner.cpp
+  src/core/store.cpp src/core/collector.cpp src/core/normalize.cpp src/core/detection.cpp
+  src/core/builtin_rules.cpp src/core/enrich.cpp src/core/scanner.cpp
   src/core/firewall.cpp src/network/packet.cpp src/network/engines.cpp)
 target_include_directories(siem_core PUBLIC src)
 target_link_libraries(siem_core PUBLIC Qt6::Core Qt6::Network Qt6::Sql Qt6::Concurrent)
 add_library(siem_fleet STATIC src/fleet/common.cpp src/fleet/transport.cpp src/fleet/queue.cpp
   src/fleet/repository.cpp src/fleet/service.cpp src/fleet/policy.cpp src/fleet/agent.cpp
-  src/fleet/metrics.cpp src/network/radar.cpp)
+  src/fleet/metrics.cpp src/fleet/notifier.cpp src/fleet/syslog_server.cpp
+  src/fleet/issuer.cpp src/fleet/update.cpp src/fleet/entrypoints.cpp src/network/radar.cpp)
 target_link_libraries(siem_fleet PUBLIC siem_core)
+if(NOT WIN32)
+  target_link_libraries(siem_fleet PUBLIC OpenSSL::Crypto)
+  target_compile_definitions(siem_fleet PUBLIC SIEM_HAVE_OPENSSL=1)
+else()
+  target_link_libraries(siem_fleet PUBLIC crypt32 bcrypt iphlpapi)
+endif()
 add_executable(siem-server src/server_main.cpp)
 target_link_libraries(siem-server PRIVATE siem_fleet)
 add_executable(siem-fleetctl src/fleetctl_main.cpp)
@@ -29,7 +40,6 @@ target_link_libraries(siem-update-verify PRIVATE siem_fleet)
 if(WIN32)
   target_link_libraries(siem-update-verify PRIVATE crypt32 bcrypt)
 else()
-  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
   target_link_libraries(siem-update-verify PRIVATE OpenSSL::Crypto)
 endif()
 if(WIN32)
@@ -43,9 +53,9 @@ if(MSVC)
   target_compile_options(siem-update-verify PRIVATE /utf-8)
 endif()
 add_executable(sentinel-siem WIN32 src/main.cpp src/ui/window.cpp src/ui/chart.cpp src/ui/visuals.cpp
-  src/ui/theme.cpp src/ui/ngfw_page.cpp src/ui/fleet_window.cpp src/ui/language.cpp
+  src/ui/theme.cpp src/ui/ngfw_page.cpp src/ui/language.cpp
   src/ui/setup_wizard.cpp src/ui/maintenance_dialog.cpp assets/assets.qrc)
-foreach(helper sentinel-maintenance.py fleet-pki.py)
+foreach(helper sentinel-maintenance.py fleet-pki.py scheduled-report.py)
   configure_file(scripts/${helper} maintenance/${helper} COPYONLY)
 endforeach()
 target_link_libraries(sentinel-siem PRIVATE siem_fleet Qt6::Widgets)
@@ -116,17 +126,21 @@ install(PROGRAMS scripts/build-vpp-radar.sh scripts/install-vpp-radar.py
 install(FILES scripts/vpp-25.10-flowprobe-local.patch scripts/vpp-25.10-eal-diagnostics.patch
   DESTINATION share/doc/sentinel-siem/scripts)
 if(UNIX AND NOT APPLE)
-  install(FILES packaging/linux/sentinel-siem.desktop packaging/linux/sentinel-setup.desktop
+  install(FILES packaging/linux/sentinel-siem.desktop
     DESTINATION share/applications)
-  install(FILES packaging/linux/sentinel-fleet.desktop DESTINATION share/applications)
-  install(FILES packaging/linux/sentinel-agent.service packaging/linux/sentinel-server.service DESTINATION lib/systemd/system)
+  install(FILES packaging/linux/sentinel-agent.service packaging/linux/sentinel-server.service
+    packaging/linux/sentinel-agent-update.path packaging/linux/sentinel-agent-update.service
+    packaging/linux/sentinel-ioc-feed.service packaging/linux/sentinel-ioc-feed.timer
+    packaging/linux/sentinel-backup.service packaging/linux/sentinel-backup.timer
+    packaging/linux/sentinel-report.service packaging/linux/sentinel-report.timer
+    DESTINATION lib/systemd/system)
   install(FILES assets/sentinel.svg DESTINATION share/icons/hicolor/scalable/apps)
 endif()
 install(DIRECTORY packaging/fleet DESTINATION share/doc/sentinel-siem)
 install(DIRECTORY packaging/observability DESTINATION share/doc/sentinel-siem)
-install(PROGRAMS scripts/install-fleet-service.py scripts/fleet-pki.py scripts/sign-release.py scripts/sentinel-maintenance.py DESTINATION share/doc/sentinel-siem/scripts)
+install(PROGRAMS scripts/install-fleet-service.py scripts/fleet-pki.py scripts/sign-release.py scripts/sentinel-maintenance.py scripts/scheduled-report.py scripts/sigma-import.py scripts/load-test.py scripts/apply-agent-update.py scripts/ioc-feed.py DESTINATION share/doc/sentinel-siem/scripts)
 if(UNIX AND NOT APPLE)
-  install(PROGRAMS scripts/install-fleet-service.py
+  install(PROGRAMS scripts/install-fleet-service.py scripts/apply-agent-update.py scripts/scheduled-report.py
     DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/sentinel-siem)
 endif()
 install(FILES packaging/windows/install-service.ps1 DESTINATION share/doc/sentinel-siem/scripts)
@@ -193,7 +207,7 @@ if(SIEM_BUILD_TESTS)
   set_tests_properties(language PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
   add_test(NAME core COMMAND siem-tests)
   add_test(NAME desktop-smoke COMMAND sentinel-siem --demo --no-engines --smoke-test)
-  add_test(NAME desktop-night-smoke COMMAND sentinel-siem --demo --theme night --no-engines --smoke-test)
+  add_test(NAME desktop-emerald-smoke COMMAND sentinel-siem --demo --theme emerald --no-engines --smoke-test)
   if(sentinel_translation_files)
     add_test(NAME english-help COMMAND sentinel-siem --language en_US --help)
     set_tests_properties(english-help PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
@@ -201,7 +215,7 @@ if(SIEM_BUILD_TESTS)
     add_test(NAME desktop-english-smoke COMMAND sentinel-siem --language en_US --demo --no-engines --smoke-test)
     set_tests_properties(desktop-english-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
   endif()
-  set_tests_properties(desktop-smoke desktop-night-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+  set_tests_properties(desktop-smoke desktop-emerald-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 endif()
 set(CPACK_PACKAGE_NAME "sentinel-siem")
 set(CPACK_PACKAGE_VENDOR "Sentinel SIEM")

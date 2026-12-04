@@ -86,14 +86,17 @@ DatabaseConfig databaseConfig(const QJsonObject &c) {
     return d;
 }
 QJsonObject eventJson(const Event &e) {
-    return {{"timestamp", e.time.toUTC().toString(Qt::ISODateWithMs)},
-            {"source", e.source},
-            {"host", e.host},
-            {"category", e.category},
-            {"severity", e.severity},
-            {"message", e.message},
-            {"ip", e.ip},
-            {"raw", e.raw}};
+    QJsonObject obj{{"timestamp", e.time.toUTC().toString(Qt::ISODateWithMs)},
+                    {"source", e.source},
+                    {"host", e.host},
+                    {"category", e.category},
+                    {"severity", e.severity},
+                    {"message", e.message},
+                    {"ip", e.ip},
+                    {"raw", e.raw}};
+    if (!e.fields.isEmpty())
+        obj.insert("fields", e.fields);
+    return obj;
 }
 QString nativeBackend() {
 #ifdef Q_OS_WIN

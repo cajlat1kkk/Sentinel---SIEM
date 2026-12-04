@@ -1,0 +1,7 @@
+# Only the dedicated RTL8168 sensor. No IP addresses, routes, bridge or NIC TX.
+sentinel flowprobe local port 4740
+set ipfix exporter collector 127.0.0.1 src 127.0.0.2 template-interval 20
+flowprobe params record l2 l3 l4 active 5 passive 30
+flowprobe feature add-del GigabitEthernet4/0/0 l2 rx
+set interface promiscuous on GigabitEthernet4/0/0
+set interface state GigabitEthernet4/0/0 up

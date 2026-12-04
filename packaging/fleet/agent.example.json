@@ -13,5 +13,7 @@
   "syslog_port": 5514,
   "queue_max_events": 100000,
   "queue_max_mib": 256,
-  "scan_roots": ["/home"]
+  "scan_roots": ["/home"],
+  "update_public_key": "/etc/sentinel-agent/release-public.pem",
+  "jsonl_files": []
 }

@@ -84,19 +84,22 @@ class UiTests : public QObject {
         QCOMPARE(rule["protocol"].toString(), QString("tcp"));
         QVERIFY(!page.hasUnsavedChanges());
     }
-    void nightThemeIncludesNativeControls() {
-        const auto palette = applicationPalette("night");
-        QVERIFY(palette.color(QPalette::Base).lightness() < 80);
-        QVERIFY(palette.color(QPalette::Text).lightness() > 180);
+    void glassThemeIncludesNativeControlsAndAccents() {
+        const auto palette = applicationPalette("coral");
+        QVERIFY(palette.color(QPalette::Base).lightness() > 180);
+        QVERIFY(palette.color(QPalette::Text).lightness() < 80);
         qApp->setPalette(palette);
-        qApp->setStyleSheet(applicationStyle("night"));
+        const QString emeraldStyle = applicationStyle("emerald", 90);
+        qApp->setStyleSheet(emeraldStyle);
         QVERIFY(qApp->styleSheet().contains("#surface"));
+        QVERIFY(qApp->styleSheet().contains("#sidebar"));
+        QVERIFY(qApp->styleSheet().contains("#heroCard"));
+        QVERIFY(qApp->styleSheet().contains("#22b573"));
         QTemporaryDir dir;
-        Store store(dir.filePath("night.sqlite"));
+        Store store(dir.filePath("glass.sqlite"));
         NgfwPage page(store, true);
         page.show();
-        QVERIFY(page.findChild<QComboBox *>("ngfwBackend")->palette().color(QPalette::Text).lightness() >
-                180);
+        QVERIFY(page.findChild<QComboBox *>("ngfwBackend")->palette().color(QPalette::Text).lightness() < 80);
     }
 };
 QTEST_MAIN(UiTests)

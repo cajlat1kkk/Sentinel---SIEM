@@ -44,13 +44,15 @@ jobs:
           version: '6.8.3'
           arch: win64_msvc2022_64
           cache: true
-      - name: Install NSIS
-        run: choco install nsis -y --no-progress
+      - name: Install NSIS and WiX
+        run: |
+          choco install nsis -y --no-progress
+          dotnet tool install --global wix --version 4.*
       - name: Build, test and package
         shell: pwsh
         run: |
-          $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
-          ./packaging/windows/build.ps1
+          $env:PATH = "C:\Program Files (x86)\NSIS;$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          ./packaging/windows/build.ps1 -BuildAgentMsi
       - name: Verify native Windows background service
         shell: pwsh
         run: ./scripts/test-windows-service.ps1
@@ -62,5 +64,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sentinel-windows-x64-installer
-          path: build-windows/sentinel-siem-*.exe
+          path: |
+            build-windows/sentinel-siem-*.exe
+            build-windows/sentinel-agent-*.msi
           if-no-files-found: error

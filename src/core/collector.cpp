@@ -1,8 +1,10 @@
 #include "collector.h"
 #include <QFile>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QNetworkDatagram>
 #include <QRegularExpression>
+#include <QTimeZone>
 #include <QTimer>
 namespace siem {
 Collector::Collector(Store &s, QObject *p) : QObject(p), store_(s) {
@@ -44,6 +46,8 @@ Event Collector::parse(const QByteArray &data, const QString &sender, const QStr
         e.source = j.value("source").toString(source).left(128);
         e.host = j.value("host").toString(sender).left(256);
         e.ip = j.value("src_ip").toString(j.value("ip").toString(e.ip));
+        if (j.value("fields").isObject())
+            e.fields = j.value("fields").toObject();
         if (j.contains("src_ip") && !j.contains("host"))
             e.host = e.ip;
         e.message = j.value("message").toString(QString::fromUtf8(data));
@@ -79,6 +83,27 @@ Event Collector::parse(const QByteArray &data, const QString &sender, const QStr
             if (dt.isValid())
                 e.time = dt;
             e.message = r.captured(6);
+        } else {
+            static const QRegularExpression r3164(
+                "^([A-Z][a-z]{2}\\s+\\d{1,2}\\s+\\d{2}:\\d{2}:\\d{2})\\s+(\\S+)\\s+"
+                "([A-Za-z0-9_./-]+?)(?:\\[(\\d+)\\])?:\\s*(.*)$");
+            const auto m3164 = r3164.match(e.message);
+            if (m3164.hasMatch()) {
+                const QString ts = QString("%1 %2")
+                                       .arg(QDateTime::currentDateTimeUtc().date().year())
+                                       .arg(m3164.captured(1).simplified());
+                auto dt = QLocale::c().toDateTime(ts, "yyyy MMM d HH:mm:ss");
+                if (dt.isValid()) {
+                    dt.setTimeZone(QTimeZone::utc());
+                    e.time = dt;
+                }
+                if (m3164.captured(2) != "-")
+                    e.host = m3164.captured(2);
+                e.fields.insert("event.provider", m3164.captured(3));
+                if (!m3164.captured(4).isEmpty())
+                    e.fields.insert("process.pid", m3164.captured(4).toLongLong());
+                e.message = m3164.captured(5);
+            }
         }
     }
     if (!QStringList{"info", "low", "medium", "high", "critical"}.contains(e.severity))

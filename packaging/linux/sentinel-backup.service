@@ -1,0 +1,10 @@
+[Unit]
+Description=Scheduled Sentinel SIEM PostgreSQL backup and verification
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=sentinel-server
+Group=sentinel-server
+ExecStart=/usr/bin/python3 /usr/share/doc/sentinel-siem/scripts/sentinel-maintenance.py backup --config /etc/sentinel-server/server.json --output /var/lib/sentinel-server/backups --keep 14
+

@@ -4,6 +4,7 @@ import argparse
 import base64
 import getpass
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import struct
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -82,6 +84,24 @@ def main():
                 ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\nextendedKeyUsage=" + ("serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n" if name == "server" else "clientAuth\n"))
                 run(["openssl", "x509", "-req", "-in", work / f"{name}.csr", "-CA", work / "ca.crt", "-CAkey", work / "ca.key", "-CAcreateserial", "-out", work / f"{name}.crt", "-days", "1", "-extfile", ext])
             server_port, udp_port, metrics_port, radar_port = port(), port(), port(), port()
+            syslog_udp, syslog_tcp = port(), port()
+            webhook_events = []
+
+            class HookHandler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = self.rfile.read(length)
+                    webhook_events.append(json.loads(body.decode("utf-8")))
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+                def log_message(self, *args):
+                    pass
+
+            hook_server = ThreadingHTTPServer(("127.0.0.1", 0), HookHandler)
+            hook_port = hook_server.server_address[1]
+            threading.Thread(target=hook_server.serve_forever, daemon=True).start()
 
             def identity(name):
                 return {"ca": str(work / "ca.crt"), "certificate": str(work / f"{name}.crt"), "private_key": str(work / f"{name}.key")}
@@ -95,6 +115,10 @@ def main():
             server_config = write("server.json", dict(identity("server"), listen="127.0.0.1", port=server_port,
                 metrics={"enabled": True, "listen": "127.0.0.1", "port": metrics_port},
                 radar={"enabled": True, "port": radar_port, "scan_ports": 3, "scan_hosts": 10, "burst_bytes": 8192},
+                notifications={"min_severity": "high", "rate_per_minute": 30,
+                               "channels": [{"type": "webhook", "url": f"http://127.0.0.1:{hook_port}/hook"}]},
+                syslog={"enabled": True, "listen": "127.0.0.1", "udp_port": syslog_udp, "tcp_port": syslog_tcp,
+                        "tls_port": 0, "allowed_sources": ["127.0.0.1/32"], "rate_limit_eps": 200},
                 database={"host": "127.0.0.1", "port": pgport, "name": "sentinel_fleet_test", "user": user}))
             for name, role in (("admin", "admin"), ("analyst", "analyst")):
                 run([build / "siem-server", "--config", server_config, "--add-operator", work / f"{name}.crt", "--name", name, "--role", role])
@@ -189,9 +213,21 @@ def main():
             wait_for(lambda: any(r["id"] == command and r["state"] == "complete" for r in rpc("commands.list")["rows"]), 60)
             assert rpc("events.list", {"search": "EICAR"})["rows"]
             print("PASS: versioned policy and remote background antivirus task", flush=True)
+            test_res = rpc("notifications.test")["results"]
+            assert len(test_res) == 1 and test_res[0]["ok"], test_res
+            wait_for(lambda: any(r["state"] == "sent" for r in rpc("notifications.list")["rows"]))
+            wait_for(lambda: any("вредоносное" in ev.get("title", "").lower() or "malware" in ev.get("title", "").lower() for ev in webhook_events))
+            print("PASS: incident notification delivered to webhook", flush=True)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                udp.sendto(b"<34>Dec  3 12:00:00 edge-gw sshd[99]: Failed password for root from 198.51.100.1 port 22 ssh2", ("127.0.0.1", syslog_udp))
+            with socket.create_connection(("127.0.0.1", syslog_tcp), timeout=5) as tcp_sock:
+                tcp_msg = b"<14>1 2026-12-03T12:00:00Z switch-01 - - - - syslog-tcp-octet-test"
+                tcp_sock.sendall(f"{len(tcp_msg)} ".encode() + tcp_msg)
+            wait_for(lambda: rpc("events.list", {"search": "Failed password for root"})["rows"] and rpc("events.list", {"search": "syslog-tcp-octet-test"})["rows"])
+            print("PASS: agentless syslog UDP/TCP ingested", flush=True)
             console = write("console.json", dict(identity("admin"), host="localhost", port=server_port))
             env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-            run([build / "sentinel-siem", "--fleet", console, "--smoke-test", "--theme", "night"], env=env, timeout=20)
+            run([build / "sentinel-siem", "--fleet", console, "--smoke-test", "--theme", "glass"], env=env, timeout=20)
             print("PASS: native fleet console authenticates without database credentials", flush=True)
             # VPP 25.10 L2/L3/L4 template layout, sent through the real loopback collector.
             fields = [(10, 4), (14, 4), (61, 1), (2, 8), (156, 8), (157, 8), (56, 6), (80, 6),
@@ -274,6 +310,44 @@ def main():
                                      capture_output=True, text=True, timeout=30)
             assert corrupt.returncode == 1 and "SHA-256" in json.loads(corrupt.stdout)["error"]
             print("PASS: private SCRAM backup, archive verification, isolated restore of events/devices/operators, corruption rejection", flush=True)
+            stop(server)
+            srv_cfg = json.loads(server_config.read_text())
+            srv_cfg["renewal"] = {
+                "enabled": True,
+                "issuing_ca_cert": str(work / "ca.crt"),
+                "issuing_ca_key": str(work / "ca.key"),
+                "renew_before_days": 400,
+                "validity_days": 500,
+            }
+            server_config.write_text(json.dumps(srv_cfg))
+            ready.unlink()
+            server = start("siem-server", "--config", server_config, "--ready-file", ready)
+            wait_for(ready.exists)
+
+            def renewed_device():
+                rows = rpc("devices.list")["rows"]
+                active = [r for r in rows if not r["revoked"] and r["identity"] != fingerprint]
+                return active[0] if active else None
+
+            new_dev = wait_for(renewed_device, seconds=30)
+            old_dev = [r for r in rpc("devices.list")["rows"] if r["identity"] == fingerprint][0]
+            assert old_dev["revoked"]
+            fingerprint = new_dev["identity"]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                udp.sendto(json.dumps({"message": "post-renewal-event", "severity": "info"}).encode(), ("127.0.0.1", udp_port))
+            wait_for(lambda: rpc("events.list", {"search": "post-renewal-event"})["rows"])
+            diag_renewed = json.loads(run([*maintenance, "diagnose", "--config", config], timeout=60).stdout)
+            assert diag_renewed["ok"], diag_renewed
+            print("PASS: certificate renewed and fleet identity migrated", flush=True)
+            ioc_file = work / "ioc-feed.txt"
+            ioc_file.write_text("# test IOC feed\n198.51.100.200\n0.0.0.0 c2-test.invalid\n")
+            run([sys.executable, ROOT / "scripts/ioc-feed.py", ioc_file,
+                 "--config", console, "--fleetctl", build / "siem-fleetctl", "--source", "test-feed"])
+            assert len(rpc("ioc.list")["rows"]) == 2
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                udp.sendto(json.dumps({"message": "ioc-hit-event", "src_ip": "198.51.100.200", "severity": "info"}).encode(), ("127.0.0.1", udp_port))
+            wait_for(lambda: any(r.get("detection_id") == "sentinel-ioc-match" for r in rpc("incidents.list")["rows"]))
+            print("PASS: IOC match raised incident", flush=True)
             rpc("devices.revoke", {"identity": fingerprint})
             rpc("agent.poll", {}, name="agent", expected=False)
             print("PASS: revoked endpoint cannot ingest or receive policies", flush=True)

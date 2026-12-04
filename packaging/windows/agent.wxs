@@ -1,0 +1,46 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Sentinel SIEM Agent"
+           Manufacturer="Sentinel SIEM"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="7B7C54F0-4E31-4B77-9C3E-2D57D6A2A401"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="CONFIGDIR" Value="C:\ProgramData\Sentinel\agent" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Sentinel SIEM">
+        <Directory Id="BINDIR" Name="bin">
+          <Component Id="AgentCore" Guid="4A237E18-8E1E-4A0F-9D6E-18F7F2E98011">
+            <File Id="SiemAgentExe" Source="$(var.StagingDir)\siem-agent.exe" KeyPath="yes" />
+            <File Id="SiemFirewallHelperExe" Source="$(var.StagingDir)\siem-firewall-helper.exe" />
+            <File Id="InstallServicePs1" Source="$(var.ScriptDir)\install-service.ps1" />
+            <ServiceInstall Id="SentinelAgentService"
+                            Name="SentinelAgent"
+                            DisplayName="Sentinel agent"
+                            Description="Sentinel SIEM background endpoint agent"
+                            Type="ownProcess"
+                            Start="demand"
+                            ErrorControl="normal"
+                            Arguments='--service --config "[CONFIGDIR]\agent.json"' />
+            <ServiceControl Id="StopSentinelAgent"
+                            Name="SentinelAgent"
+                            Stop="both"
+                            Remove="uninstall"
+                            Wait="yes" />
+          </Component>
+          <Component Id="QtRuntime" Guid="2F36A951-67C1-43D0-A86D-9B2A8E5F1122">
+            <Files Include="$(var.StagingDir)\*.dll" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Sentinel SIEM Agent" Level="1">
+      <ComponentRef Id="AgentCore" />
+      <ComponentRef Id="QtRuntime" />
+    </Feature>
+  </Package>
+</Wix>
+

@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly Sentinel SIEM IOC threat feed update
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+

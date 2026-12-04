@@ -1,0 +1,9 @@
+[Unit]
+Description=Scheduled Sentinel SIEM daily security digest report
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=sentinel-server
+Group=sentinel-server
+ExecStart=/usr/bin/python3 /usr/libexec/sentinel-siem/scheduled-report.py --config /etc/sentinel-server/server.json --output /var/lib/sentinel-server/reports --hours 24

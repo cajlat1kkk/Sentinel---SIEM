@@ -1,3 +1,8 @@
+param(
+    [switch]$BuildAgentMsi,
+    [string]$SignCertThumbprint,
+    [string]$ProductVersion = '0.4.0'
+)
 $ErrorActionPreference = 'Stop'
 # Run in a Visual Studio developer shell with Qt 6 bin in PATH and NSIS installed.
 # PostgreSQL's libpq and dependencies must accompany the QPSQL Qt plugin.
@@ -20,3 +25,24 @@ Push-Location build-windows
 cpack -G NSIS
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
 Pop-Location
+
+if ($BuildAgentMsi) {
+    $stage = Join-Path $projectRoot 'build-windows\msi-stage'
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    Copy-Item 'build-windows\siem-agent.exe' $stage
+    Copy-Item 'build-windows\siem-firewall-helper.exe' $stage
+    windeployqt --no-translations --no-opengl-sw --dir $stage "$stage\siem-agent.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed' }
+    $msiOut = Join-Path $projectRoot "build-windows\sentinel-agent-$ProductVersion.msi"
+    wix build "$projectRoot\packaging\windows\agent.wxs" -d "ProductVersion=$ProductVersion" -d "StagingDir=$stage" -d "ScriptDir=$projectRoot\packaging\windows" -o $msiOut
+    if ($LASTEXITCODE -ne 0) { throw 'WiX MSI build failed' }
+}
+
+if ($SignCertThumbprint) {
+    $targets = Get-ChildItem 'build-windows' -Include '*.exe','*.msi' -Recurse | Where-Object { $_.FullName -notmatch 'CMakeFiles' }
+    foreach ($t in $targets) {
+        & signtool.exe sign /sha1 $SignCertThumbprint /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $t.FullName
+        if ($LASTEXITCODE -ne 0) { throw "Authenticode sign failed for $($t.FullName)" }
+    }
+}

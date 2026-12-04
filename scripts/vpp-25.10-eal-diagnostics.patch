@@ -1,0 +1,45 @@
+--- a/src/plugins/dpdk/device/init.c
++++ b/src/plugins/dpdk/device/init.c
+@@ -32,6 +32,7 @@
+ #include <vlib/vmbus/vmbus.h>
+ #include <vlib/stats/stats.h>
+ #include <rte_ring.h>
++#include <rte_errno.h>
+ #include <rte_vect.h>
+ 
+ #include <stdio.h>
+@@ -1143,6 +1144,7 @@ dpdk_config (vlib_main_t *vm, unformat_input_t *input)
+   u8 file_prefix = 0;
+ #endif /* __linux__ */
+   u8 *s, *tmp = 0;
++  FILE *eal_log_stream = 0;
+   int ret, i;
+   int num_whitelisted = 0;
+   int eal_no_hugetlb = 0;
+@@ -1476,6 +1478,7 @@ dpdk_config (vlib_main_t *vm, unformat_input_t *input)
+ 	  FILE *f = fdopen (log_fds[1], "a");
+ 	  if (f && rte_openlog_stream (f) == 0)
+ 	    {
++	      eal_log_stream = f;
+ 	      clib_file_t t = { 0 };
+ 	      t.read_function = dpdk_log_read_ready;
+ 	      t.file_descriptor = log_fds[0];
+@@ -1503,7 +1506,17 @@ dpdk_config (vlib_main_t *vm, unformat_input_t *input)
+   ret = rte_eal_init (vec_len (conf->eal_init_args),
+ 		      (char **) conf->eal_init_args);
+   if (ret < 0)
+-    return clib_error_return (0, "rte_eal_init returned %d", ret);
++    {
++      if (eal_log_stream)
++	{
++	  clib_file_t log_file = { .file_descriptor = log_fds[0] };
++	  fflush (eal_log_stream);
++	  dpdk_log_read_ready (&log_file);
++	}
++      return clib_error_return (
++	0, "rte_eal_init returned %d: rte_errno=%d (%s); EAL args: %s", ret,
++	rte_errno, rte_strerror (rte_errno), conf->eal_init_args_str);
++    }
+ 
+   /* enable the AVX-512 vPMDs in DPDK */
+   if (clib_cpu_supports_avx512_bitalg () &&

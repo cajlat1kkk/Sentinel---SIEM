@@ -1,22 +1,39 @@
 # Sentinel SIEM
 
-**Единая консоль событий безопасности и управления компьютерами локальной сети.**
+**Единая нативная SIEM-консоль и система управления безопасностью локальной сети.**
 
-Sentinel собирает события с Linux и Windows, показывает состояние компьютеров,
-помогает расследовать инциденты и запускать антивирусные проверки. Главный
-компьютер хранит данные в PostgreSQL; на остальных работает фоновый агент.
-Интерфейс — русский и английский. Версия: **0.3.0**.
+Sentinel собирает и нормализует события с Linux, Windows и сетевого оборудования,
+выявляет угрозы по правилам Sigma + MITRE ATT&CK и фидам IOC, рассылает
+уведомления, управляет парком ПК по mutual TLS и запускает антивирусные проверки.
+Главный сервер хранит данные в PostgreSQL; на остальных узлах работает фоновый агент.
+Интерфейс **Glass Workspace** — русский и английский, 5 акцентных цветов и настройка
+плотности матового стекла. Версия: **0.4.0**.
+
+![Sentinel SIEM 0.4.0 — Обзор безопасности (Glass Workspace)](docs/screenshots/glass-overview.png)
 
 ## Возможности
 
-- Централизованные события, поиск, корреляция, инциденты и экспорт.
-- Инвентаризация ПК, группы, политики и удалённые задания проверки.
-- Антивирусные проверки и карантин; подключение ClamAV для сигнатурного анализа.
-- Шифрованные соединения с взаимной проверкой сертификатов — mTLS.
-- Мастер выбора роли, выпуск сертификатов, диагностика и копирование PostgreSQL.
-- **Сетевой радар VPP + DPDK:** IP-потоки, ведущие источники трафика, признаки
-  сканирования и высокого объёма. Нужен выделенный сенсорный порт и SPAN/TAP.
-- Метрики Prometheus и готовые панели Grafana для сервера и радара.
+- **Единое desktop-приложение:** всё управление в одном окне `sentinel-siem` (единый ярлык запуска), без разделения на отдельные программы; при первичной настройке выбирается ровно одна из 2 ролей — **Главный компьютер (админ-панель)** или **Управляемый компьютер**.
+- **Интерфейс Glass Workspace:** отсоединяемое боковое меню (`ОСНОВНОЕ` / `ЗАЩИТА` / `СИСТЕМА`), 5 живых акцентных палитр (`coral`, `emerald`, `azure`, `amber`, `violet`), регулировка матовости стекла (`ui/frost`).
+- **Обогащение, нормализация и сбор событий:** офлайн Geo/подсети (`source.geo`), критичность активов с эскалацией инцидентов и расчётом SLA (`sla_due`), парсеры Active Directory Kerberos/DCSync/WFP (`4768`/`4769`/`4771`/`4776`/`4662`/`5136`/`5156`), Sysmon/PowerShell 4104, Nginx/Apache, PostgreSQL, Docker/containerd, WireGuard/OpenVPN, Suricata EVE и хвост локальных JSONL-файлов (`jsonl_files`).
+- **Детекция Sigma, Kill-Chain и IOC:** 25 встроенных правил Sigma + MITRE ATT&CK, импорт внешних Sigma YAML ([sigma-import.py](scripts/sigma-import.py)), 3 многошаговые последовательности атак (`SequenceRule`), фиды IOC ([ioc-feed.py](scripts/ioc-feed.py)) и безагентский приёмник syslog (`514/udp+tcp`, `6514/tcp`).
+- **SOAR и расследование инцидентов:** изоляция узла по команде агенту (mTLS containment), удалённый криминалистический `/proc`-триаж, динамическая блокировка внешних IP по групповым политикам NGFW, назначение ответственного, комментарии и лента событий узла за ±15 минут.
+- **Управляемый парк и массовое развёртывание:** двухуровневая PKI, автопродление mTLS-сертификатов, подписанное автообновление агентов с откатом, `issue-fleet`, Ansible-роль (`packaging/ansible`) и Windows WiX MSI (`packaging/windows`).
+- **Холодный архив, отчёты и аудит:** роли `admin`/`analyst`/`auditor`, SHA-256 цепочка аудита (`audit.verify`), сжатый подписанный RSA-SHA256 холодный архив событий (`archive-events`/`verify-archive`), партиции PostgreSQL (`ensure-partitions`), резервные копии БД и ежедневные JSON+HTML дайджесты ([scheduled-report.py](scripts/scheduled-report.py)).
+- **NGFW, антивирус и сетевой радар IPFIX / NetFlow v5:** профили nftables / Windows Firewall / DPDK с автооткатом watchdog, сканирование ClamAV / SHA-256 и карантин, приём потоков IPFIX и NetFlow v5 (`allowed_exporters` CIDR) и детектор сканирования.
+- **Наблюдаемость:** метрики Prometheus (`:9108/metrics`, включая срок сертификата сервера) и готовые панели Grafana.
+
+Для промышленного развёртывания по всей локальной сети см. пошаговое руководство [DEPLOYMENT_LAN.md](docs/DEPLOYMENT_LAN.md).
+
+## Скриншоты интерфейса
+
+| Обзор безопасности | Журнал событий и аналитика |
+|---|---|
+| ![Обзор безопасности](docs/screenshots/glass-overview.png) | ![Журнал событий](docs/screenshots/glass-events.png) |
+
+| Правила и NGFW | Настройки Glass Workspace |
+|---|---|
+| ![Правила и NGFW](docs/screenshots/glass-ngfw.png) | ![Настройки Glass Workspace](docs/screenshots/glass-settings.png) |
 
 ## Содержание
 
@@ -24,7 +41,7 @@ Sentinel собирает события с Linux и Windows, показывае
 2. [Схема локальной сети](#2-схема-локальной-сети)
 3. [Главный компьютер](#3-главный-компьютер)
 4. [Подключение дополнительных ПК](#4-подключение-дополнительных-пк)
-5. [Консоль аналитика](#5-консоль-аналитика)
+5. [Роли пользователей и права](#5-роли-пользователей-и-права)
 6. [Сетевой радар](#6-сетевой-радар)
 7. [Мониторинг и обслуживание](#7-мониторинг-и-обслуживание)
 8. [Сборка приложения](#8-сборка-приложения)
@@ -41,14 +58,14 @@ Sentinel собирает события с Linux и Windows, показывае
 
 ```bash
 sudo pacman -S --needed polkit
-sudo pacman -U ./sentinel-siem-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./sentinel-siem-0.4.0-1-x86_64.pkg.tar.zst
 sentinel-siem
 ```
 
 **Ubuntu / Debian**, из каталога с совместимым DEB:
 
 ```bash
-sudo apt install ./sentinel-siem-0.3.0-Linux.deb
+sudo apt install ./sentinel-siem-0.4.0-Linux.deb
 sentinel-siem
 ```
 
@@ -59,38 +76,42 @@ sentinel-siem
 & 'C:\Program Files\Sentinel SIEM\bin\sentinel-siem.exe'
 ```
 
-При первом запуске мастер предлагает роли:
+При первом запуске единого приложения `sentinel-siem` мастер настройки предлагает ровно **две роли компьютера**:
 
 | Роль | Где выбрать | Что работает |
 |---|---|---|
-| Главный сервер и консоль | Главный ПК | Сервер, общая БД и консоль администратора |
-| Управляемый компьютер | Каждый наблюдаемый ПК | Фоновый агент |
-| Консоль оператора | Рабочее место аналитика | Подключение к общим данным через сервер |
-| Локальная консоль PostgreSQL | Отдельное рабочее место | Прямое подключение к БД |
+| Главный компьютер (админ-панель) | Главный ПК | Сервер, БД PostgreSQL, генератор пароля (`0600`), выпуск PKI и полная админ-панель управления всей сетью (SOAR, Sigma, NGFW, отчёты, архив) |
+| Управляемый компьютер | Каждый наблюдаемый ПК | Фоновый защитный агент; при открытии приложения показывает состояние связи с главным компьютером, диагностику mTLS и кнопку смены роли |
 
-Полезные команды установленного приложения:
+Полезные команды установленного единого приложения:
 
 ```bash
-sentinel-siem --setup                         # Повторно выбрать роль и подключение.
-sentinel-siem --fleet-connect                 # Выбрать профиль консоли парка.
+sentinel-siem --setup                         # Повторно выбрать роль компьютера и подключение.
+sentinel-siem --fleet /path/console.json      # Открыть админ-панель с подключением по mTLS.
+sentinel-siem --fleet-connect                 # Выбрать профиль подключения mTLS.
 sentinel-siem --demo --no-engines              # Посмотреть интерфейс без БД и сенсоров.
+sentinel-siem --demo --no-engines --theme emerald
 sentinel-siem --demo --no-engines --language en_US
+sentinel-siem --server-daemon --config server.json   # Запуск серверного демона через тот же бинарник.
+sentinel-siem --agent-daemon --config agent.json     # Запуск агентского демона через тот же бинарник.
+sentinel-siem --ctl --config console.json devices.list
 sentinel-siem --help
 ```
 
-GUI запускайте от обычного пользователя. Установка службы отдельно требует прав
+GUI запускайте от обычного пользователя. Установка фоновой службы отдельно требует прав
 администратора. Демоданные временные и удаляются при выходе. Язык переключается
-кнопкой **Язык** в консоли парка или в **Настройках** локальной консоли; затем
-перезапустите приложение.
+в разделе **Настройки → Язык интерфейса**; затем перезапустите приложение.
 
 ## 2. Схема локальной сети
 
 ```text
-pc-01: агент ──────┐
-pc-02: агент ──────┼── TCP 7443 / mTLS ── Главный компьютер
-pc-03: агент ──────┘                     ├─ siem-server
-                                        ├─ PostgreSQL
-Консоль аналитика ── TCP 7443 / mTLS ─────└─ консоль администратора
+pc-01..N: управляемый ПК ─┐
+                          ├── TCP 7443 / mTLS ────┐
+Админ-панель (по сети) ───┘                       ▼
+                                            Главный компьютер
+Сетевые устройства ── Syslog 514/6514 ────► ├─ сервер SIEM (Sigma 25, Kill-Chain, SOAR, IOC)
+VPP / Маршрутизаторы ─ IPFIX/NFv5 :4740 ──► ├─ PostgreSQL (events, incidents, audit hash chain)
+                                            └─ Prometheus :9108 + ежедневный дайджест
 ```
 
 В инструкции используется пример:
@@ -100,7 +121,8 @@ pc-03: агент ──────┘                     ├─ siem-server
 | Подсеть | `192.168.1.0/24` |
 | Главный компьютер | `192.168.1.10`, Linux |
 | Клиенты | `pc-01`, `pc-02`, …; Linux или Windows |
-| Sentinel RPC | TCP `7443` |
+| Sentinel Fleet RPC | TCP `7443` (mutual TLS) |
+| Безагентский Syslog (опц.) | UDP/TCP `514`, TLS `6514` (`allowed_sources` + `rate_limit_eps`) |
 | PostgreSQL на главном ПК | `127.0.0.1:5432`, база и пользователь `sentinel` |
 | Метрики / локальный IPFIX | `127.0.0.1:9108` / UDP `127.0.0.1:4740` |
 
@@ -402,10 +424,22 @@ $Udp.Dispose()
 Сервер, БД и CA повторно не создаются. Для сбора журналов главного ПК установите
 на него отдельный агент со своей личностью — сервер сам их не читает.
 
-## 5. Консоль аналитика
+> **Массовое развёртывание в большой сети:** вместо ручной настройки каждого ПК
+> используйте пакетный выпуск `sentinel-maintenance.py issue-fleet`, playbook
+> Ansible ([deploy-agent.yml](packaging/ansible/deploy-agent.yml)) для Linux и
+> WiX MSI / GPO ([agent.wxs](packaging/windows/agent.wxs),
+> [deploy-agent.ps1](packaging/windows/deploy-agent.ps1)) для Windows — подробно
+> в [DEPLOYMENT_LAN.md](docs/DEPLOYMENT_LAN.md).
 
-Агент и оператор — разные роли. Аналитик подключается к серверу без пароля БД
-и без сертификата администратора. На главном ПК:
+## 5. Роли пользователей и права
+
+Агент и оператор — разные роли. Операторы подключаются к серверу по mTLS без
+пароля БД. Поддерживаются три роли:
+- `admin` — полный доступ (подключение ПК, политики, правила Sigma/Kill-Chain/IOC, обновления, отзыв);
+- `analyst` — просмотр всех разделов, SOAR-реагирование (`isolate`/`unisolate`/`triage`/`block_ip`/`unblock_ip`), назначение/комментарии/таймлайн инцидентов и редактирование критичности активов;
+- `auditor` — только чтение и проверка целостности цепочки аудита (`audit.verify`).
+
+На главном ПК:
 
 ```bash
 export SENTINEL_DIR="$HOME/.local/share/sentinel"
@@ -418,10 +452,8 @@ siem-server --config "$SENTINEL_DIR/main/server.json" \
 ```
 
 `--add-operator` регистрирует личность и завершается, не запускает второй сервер.
-Передайте аналитику только три файла из `analyst-01/identity`. На его ПК установите
-Sentinel, запустите `--setup`, выберите **Консоль оператора**, укажите
-`192.168.1.10:7443` и локальные пути к файлам. `analyst` просматривает данные
-и меняет статусы инцидентов; управление парком требует `admin`.
+Передайте аналитику файлы из `analyst-01/identity` и `console.json`, чтобы открывать
+единую панель командой `sentinel-siem --fleet /path/console.json`.
 
 ## 6. Сетевой радар
 
@@ -490,12 +522,18 @@ python3 "$SENTINEL_TOOLS/sentinel-maintenance.py" verify-backup \
   --output /полный/путь/из/backup_directory
 ```
 
-Копия включает таблицы Fleet и радара. Ключи, конфигурации, роли PostgreSQL,
-карантин и очереди агентов сохраняйте отдельно. SHA-256/чтение архива не заменяют
-пробное восстановление в отдельную БД: [MAINTENANCE.md](docs/MAINTENANCE.md).
+Копия включает таблицы Fleet, правил Sigma, IOC и радара. Ключи, конфигурации, роли PostgreSQL,
+карантин и очереди агентов сохраняйте отдельно. Для автоматического расписания и ротации
+используйте `--keep N` и systemd-таймер [sentinel-backup.timer](packaging/linux/sentinel-backup.timer).
+SHA-256 и чтение архива не заменяют пробное восстановление в отдельную БД: [MAINTENANCE.md](docs/MAINTENANCE.md).
 Нужны Python 3.11+, OpenSSL и PostgreSQL client tools в PATH; на Windows они
-устанавливаются отдельно. Автопродление сертификатов, расписание/ротация копий
-и автоматическое обновление парка пока не реализованы.
+устанавливаются отдельно.
+
+Настройка автопродления сертификатов (`renewal`), подписанного автообновления агентов
+(`updates` + [sentinel-agent-update.path](packaging/linux/sentinel-agent-update.path)),
+автообновления фидов IOC ([sentinel-ioc-feed.timer](packaging/linux/sentinel-ioc-feed.timer))
+и проверки SHA-256 цепочки аудита (`siem-fleetctl ... audit.verify`) описана в
+[DEPLOYMENT_LAN.md](docs/DEPLOYMENT_LAN.md).
 
 ### После перезагрузки
 
@@ -562,7 +600,7 @@ ctest --test-dir build --output-on-failure
 ```bash
 sudo pacman -S --needed dpdk polkit
 bash scripts/package-arch.sh
-sudo pacman -U dist/arch/sentinel-siem-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U dist/arch/sentinel-siem-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 Скрипт собирает текущие исходники, включая самостоятельный DPDK-сенсор.
@@ -575,7 +613,7 @@ sudo pacman -U dist/arch/sentinel-siem-0.3.0-1-x86_64.pkg.tar.zst
 
 ```bash
 bash scripts/package-deb.sh
-sudo apt install ./dist/deb/sentinel-siem-0.3.0-Linux.deb
+sudo apt install ./dist/deb/sentinel-siem-0.4.0-Linux.deb
 ```
 
 По умолчанию используется Ubuntu 24.04. Сборка для Debian 13:
@@ -601,11 +639,15 @@ portable/per-user сборка предназначена для консоли.
 
 ```bash
 python3 scripts/test-fleet.py --build build
+python3 scripts/test-update.py --build build
+python3 scripts/load-test.py --build build --devices 12 --seconds 15
+python3 scripts/check-secrets.py --working-tree
 ```
 
-Тест поднимает временный стенд и проверяет mTLS, роли, доставку, восстановление
-очереди, задания, IPFIX-радар, метрики и восстановление копии БД. Это не проверка
-вашей физической LAN. Результаты и границы проверок — [VALIDATION.md](docs/VALIDATION.md).
+Тесты поднимают временный стенд и проверяют mTLS, роли, доставку, безагентский syslog,
+webhook-уведомления, IOC, автопродление сертификата, подписанные обновления, IPFIX-радар,
+метрики и восстановление копии БД. Это не проверка вашей физической LAN.
+Результаты и границы проверок — [VALIDATION.md](docs/VALIDATION.md).
 
 ## 9. Решение проблем
 
@@ -634,7 +676,7 @@ Sentinel не заменяет полноценный EDR/IPS. Сигнатур�
 
 ## Документация
 
-- [Установка и роли](docs/SETUP.md), [управляемый парк](docs/FLEET.md).
+- [Установка и роли](docs/SETUP.md), [управляемый парк](docs/FLEET.md), [развёртывание по локальной сети](docs/DEPLOYMENT_LAN.md).
 - [Сертификаты, диагностика и копии БД](docs/MAINTENANCE.md).
 - [Сетевой радар](docs/NETWORK_RADAR.md), [VPP/DPDK/RTL8168](docs/VPP_DPDK_R8169.md).
 - [Prometheus/Grafana](packaging/observability/README.md), [языки](docs/LOCALIZATION.md).

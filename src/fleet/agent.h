@@ -13,6 +13,8 @@ class Agent final : public QObject {
     Agent(const QJsonObject &config, const QString &configPath, QObject *parent = nullptr);
     ~Agent() override;
     void start();
+    static int pollJsonlFiles(Queue &queue, const QJsonArray &files, const QString &hostname, int maxQueueEvents,
+                              QString *errorOut = nullptr);
 
   private:
     QJsonObject config_;
@@ -29,7 +31,22 @@ class Agent final : public QObject {
     QJsonObject scanSummary_;
     int failures_ = 0;
     qint64 rejected_ = 0;
+    qint64 timeOffsetMs_ = 0;
+    bool hasTimeOffset_ = false;
     bool enrolled_ = false;
+    bool renewing_ = false;
+    bool downloadingUpdate_ = false;
+    qint64 stagedSeq_ = 0;
+    qint64 failedSeq_ = 0;
+    qint64 downloadOffset_ = 0;
+    QString updateStatus_ = "idle";
+    QString updateError_;
+    QJsonObject targetUpdate_;
+    QDateTime certNotAfter_;
+    void refreshCertExpiry();
+    void renewCertificate();
+    void startUpdateDownload(const QJsonObject &target);
+    void downloadNextChunk();
     void synchronize();
     void sourceTick();
     void startJournal();
@@ -38,6 +55,8 @@ class Agent final : public QObject {
     QJsonObject health() const;
     void scan(const QString &command = {});
     void scanNext();
+    void collectTriage(const QString &commandId);
+    void setIsolated(const QString &commandId, bool isolated, const QString &reason = {});
     void commandResult(const QString &id, const QJsonObject &result);
 };
 } // namespace siem::fleet

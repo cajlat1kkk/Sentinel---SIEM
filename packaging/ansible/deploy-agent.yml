@@ -1,0 +1,7 @@
+---
+- name: Deploy Sentinel SIEM agent across Linux LAN endpoints
+  hosts: linux_endpoints
+  become: true
+  roles:
+    - sentinel_agent
+

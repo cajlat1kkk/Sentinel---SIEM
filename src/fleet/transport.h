@@ -11,6 +11,9 @@ class RpcClient final : public QObject {
   public:
     using Callback = std::function<void(const QJsonObject &, const QString &)>;
     RpcClient(const QJsonObject &configuration, QObject *parent = nullptr);
+    void setTlsConfiguration(const QSslConfiguration &tls) {
+        tls_ = tls;
+    }
     void call(const QString &method, const QJsonObject &params, Callback callback);
     bool busy() const {
         return busy_;

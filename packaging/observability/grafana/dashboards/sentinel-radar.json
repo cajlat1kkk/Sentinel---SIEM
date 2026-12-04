@@ -1,0 +1,20 @@
+{
+  "id": null,
+  "uid": "sentinel-radar",
+  "title": "Sentinel · Network radar",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "tags": ["sentinel", "vpp", "ipfix"],
+  "panels": [
+    {"id": 1, "type": "stat", "title": "IPFIX receiver bound (not traffic visibility)", "gridPos": {"x": 0, "y": 0, "w": 8, "h": 5}, "datasource": {"type": "prometheus", "uid": "sentinel-prometheus"}, "targets": [{"refId": "A", "expr": "sentinel_radar_listening", "instant": true}], "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}},
+    {"id": 2, "type": "stat", "title": "Latest received flow age (-1 = never)", "gridPos": {"x": 8, "y": 0, "w": 8, "h": 5}, "datasource": {"type": "prometheus", "uid": "sentinel-prometheus"}, "targets": [{"refId": "A", "expr": "sentinel_radar_last_record_age_seconds", "instant": true}], "fieldConfig": {"defaults": {"unit": "s"}}, "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}},
+    {"id": 3, "type": "stat", "title": "Time since successful persistence", "gridPos": {"x": 16, "y": 0, "w": 8, "h": 5}, "datasource": {"type": "prometheus", "uid": "sentinel-prometheus"}, "targets": [{"refId": "A", "expr": "time() - (sentinel_radar_last_persist_unixtime > 0)", "instant": true}], "fieldConfig": {"defaults": {"unit": "s"}}, "options": {"reduceOptions": {"calcs": ["lastNotNull"]}}},
+    {"id": 4, "type": "timeseries", "title": "Observed traffic (export arrival rate; not NIC line rate)", "gridPos": {"x": 0, "y": 5, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "sentinel-prometheus"}, "targets": [{"refId": "A", "expr": "rate(sentinel_radar_bytes_total[2m]) * 8", "legendFormat": "{{instance}}"}], "fieldConfig": {"defaults": {"unit": "bps"}}},
+    {"id": 5, "type": "timeseries", "title": "Observed packets (export arrival rate)", "gridPos": {"x": 12, "y": 5, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "sentinel-prometheus"}, "targets": [{"refId": "A", "expr": "rate(sentinel_radar_packets_total[2m])", "legendFormat": "{{instance}}"}], "fieldConfig": {"defaults": {"unit": "pps"}}},
+    {"id": 6, "type": "timeseries", "title": "Possible scans and high volume alerts", "gridPos": {"x": 0, "y": 13, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "sentinel-prometheus"}, "targets": [{"refId": "A", "expr": "increase(sentinel_radar_scan_alerts_total[5m])", "legendFormat": "scan {{instance}}"}, {"refId": "B", "expr": "increase(sentinel_radar_volume_alerts_total[5m])", "legendFormat": "volume {{instance}}"}]},
+    {"id": 7, "type": "timeseries", "title": "Decode / storage errors and receiver drops (not NIC drops)", "gridPos": {"x": 12, "y": 13, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "sentinel-prometheus"}, "targets": [{"refId": "A", "expr": "rate(sentinel_radar_decode_errors_total[2m])", "legendFormat": "decode {{instance}}"}, {"refId": "B", "expr": "rate(sentinel_radar_dropped_records_total[2m])", "legendFormat": "drop {{instance}}"}, {"refId": "C", "expr": "rate(sentinel_radar_storage_errors_total[2m])", "legendFormat": "storage {{instance}}"}]}
+  ]
+}

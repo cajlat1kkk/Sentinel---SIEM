@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for staged Sentinel agent updates
+
+[Path]
+PathExists=/var/lib/sentinel-agent/update/ready.json
+
+[Install]
+WantedBy=multi-user.target
+

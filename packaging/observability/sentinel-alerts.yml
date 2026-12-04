@@ -1,0 +1,63 @@
+groups:
+  - name: sentinel-siem
+    rules:
+      - alert: SentinelServerDown
+        expr: up{job="sentinel-siem"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Sentinel SIEM metrics endpoint is unavailable
+          description: Prometheus could not scrape the Sentinel server for two minutes.
+
+      - alert: SentinelDatabaseDown
+        expr: sentinel_database_up{job="sentinel-siem"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Sentinel SIEM cannot refresh its PostgreSQL metrics
+          description: The latest fleet snapshot query failed for two minutes.
+
+      - alert: SentinelNoOnlineEndpoints
+        expr: sentinel_fleet_devices{job="sentinel-siem",state="active"} > 0 and ignoring(state) sentinel_fleet_devices{job="sentinel-siem",state="online"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: No managed Sentinel endpoint is online
+          description: Devices are enrolled, but none has reported within the online window.
+
+      - alert: SentinelRpcErrors
+        expr: increase(sentinel_rpc_errors_total{job="sentinel-siem"}[10m]) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: Sentinel RPC errors increased
+          description: More than five fleet RPC requests failed during the last ten minutes.
+
+      - alert: SentinelRadarNoFlows
+        expr: sentinel_radar_listening{job="sentinel-siem"} == 1 and (sentinel_radar_last_record_age_seconds{job="sentinel-siem"} < 0 or sentinel_radar_last_record_age_seconds{job="sentinel-siem"} > 120)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Network radar is listening but has no recent flow records
+          description: Check the local exporter, RTL8168 carrier and SPAN/TAP. An idle network can also cause this warning.
+
+      - alert: SentinelRadarStorageErrors
+        expr: increase(sentinel_radar_storage_errors_total{job="sentinel-siem"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Network radar could not persist observations
+          description: Inspect server logs and PostgreSQL; failed radar batches are counted and not retried.
+
+      - alert: SentinelServerCertificateExpiringSoon
+        expr: sentinel_server_certificate_expiry_seconds{job="sentinel-siem"} < 2592000
+        labels:
+          severity: warning
+        annotations:
+          summary: Sentinel server TLS certificate expires within 30 days
+          description: Re-issue the server certificate before mutual TLS connections begin failing.
+

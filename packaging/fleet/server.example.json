@@ -20,6 +20,40 @@
     "listen": "127.0.0.1",
     "port": 9108
   },
+  "syslog": {
+    "enabled": false,
+    "listen": "0.0.0.0",
+    "udp_port": 514,
+    "tcp_port": 514,
+    "tls_port": 6514,
+    "tls_require_client_cert": false,
+    "allowed_sources": ["192.168.1.0/24"],
+    "rate_limit_eps": 500,
+    "max_message": 8192
+  },
+  "notifications": {
+    "min_severity": "high",
+    "rate_per_minute": 30,
+    "channels": []
+  },
+  "alerts": {
+    "device_offline_minutes": 15
+  },
+  "renewal": {
+    "enabled": false,
+    "issuing_ca_cert": "/secure/issuing-ca.crt",
+    "issuing_ca_key": "/secure/issuing-ca.key",
+    "renew_before_days": 30,
+    "validity_days": 365
+  },
+  "updates": {
+    "directory": "/var/lib/sentinel-server/updates",
+    "public_key": "/etc/sentinel-server/release-public.pem"
+  },
+  "discovery": {
+    "alert_new_hosts": true,
+    "learning_hours": 24
+  },
   "database": {
     "host": "127.0.0.1",
     "port": 5432,

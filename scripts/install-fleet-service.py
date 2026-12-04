@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--operator-certificate", type=Path,
                         help="server only: provision this operator certificate after validation")
     parser.add_argument("--operator-name", default="Administrator")
-    parser.add_argument("--operator-role", choices=["admin", "analyst"], default="admin")
+    parser.add_argument("--operator-role", choices=["admin", "analyst", "auditor"], default="admin")
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("Run this installer as root after reviewing your configuration")
@@ -31,7 +31,11 @@ def main():
     executable = Path("/usr/bin/siem-" + args.role)
     if not executable.is_file() or executable.stat().st_uid != 0 or executable.stat().st_mode & 0o022:
         raise SystemExit("Install the package first; service binary must be root-owned and not group/world-writable")
+    config_dir = args.config.resolve().parent
     config = json.loads(args.config.read_text())
+    def resolve_rel(val):
+        p = Path(val)
+        return str(p if p.is_absolute() else (config_dir / p))
     directory = Path("/etc/sentinel-" + args.role)
     user = "root"
     if args.role == "server":
@@ -52,21 +56,27 @@ def main():
         identity = config["server"] if args.role == "agent" else config
         for field in ("ca", "certificate", "private_key"):
             target = stage / (field + ".pem")
-            shutil.copyfile(identity[field], target)
+            shutil.copyfile(resolve_rel(identity[field]), target)
             target.chmod(0o600)
             os.chown(target, account.pw_uid, account.pw_gid)
             identity[field] = str(target)
         if args.role == "agent":
             config["state_dir"] = "/var/lib/sentinel-agent"
             token = stage / "enrollment.token"
-            shutil.copyfile(config["enrollment_token_file"], token)
+            shutil.copyfile(resolve_rel(config["enrollment_token_file"]), token)
             token.chmod(0o600)
             config["enrollment_token_file"] = str(token)
+            if config.get("update_public_key"):
+                upub = stage / "update.pub"
+                shutil.copyfile(resolve_rel(config["update_public_key"]), upub)
+                upub.chmod(0o644)
+                os.chown(upub, account.pw_uid, account.pw_gid)
+                config["update_public_key"] = str(upub)
         else:
             password = config.get("database", {}).get("password_file")
             if password:
                 target = stage / "postgres-password"
-                shutil.copyfile(password, target)
+                shutil.copyfile(resolve_rel(password), target)
                 target.chmod(0o600)
                 os.chown(target, account.pw_uid, account.pw_gid)
                 config["database"]["password_file"] = str(target)

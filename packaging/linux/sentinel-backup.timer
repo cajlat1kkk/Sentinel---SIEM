@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Sentinel SIEM PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+

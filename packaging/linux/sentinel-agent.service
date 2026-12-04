@@ -12,6 +12,7 @@ RestartSec=5
 TimeoutStopSec=35
 StateDirectory=sentinel-agent
 StateDirectoryMode=0700
+ReadWritePaths=/etc/sentinel-agent
 UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict

@@ -1,28 +1,36 @@
-#include "ui/fleet_window.h"
+#include "fleet/common.h"
+#include "fleet/entrypoints.h"
 #include "ui/language.h"
+#include "ui/maintenance_dialog.h"
 #include "ui/setup_wizard.h"
 #include "ui/theme.h"
 #include "ui/window.h"
-#include <QFileDialog>
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
-#include <QFile>
-#include <QFontDatabase>
-#include <QFileInfo>
 #include <QEventLoop>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFontDatabase>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QHostInfo>
+#include <QLabel>
 #include <QMessageBox>
 #include <QPalette>
 #include <QProcess>
+#include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTextEdit>
 #include <QTimer>
+#include <QVBoxLayout>
 #include <cstdio>
+#include <vector>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <shellapi.h>
@@ -156,11 +164,110 @@ bool installService(const siem::DeploymentSetup &setup,
 }
 } // namespace
 
+int runEndpointStatusDialog(QWidget *parent, const QString &profilePath, bool serviceConfigured,
+                              const QString &languagePref) {
+    QDialog d(parent);
+    d.setWindowTitle(uiText(QT_TRANSLATE_NOOP("Main", "Управляемый компьютер Sentinel SIEM")));
+    d.setMinimumWidth(620);
+    auto *l = new QVBoxLayout(&d);
+    l->setContentsMargins(24, 22, 24, 22);
+    l->setSpacing(12);
+    auto *heading = new QLabel(uiText(QT_TRANSLATE_NOOP("Main", "Узел работает в роли управляемого компьютера")));
+    heading->setObjectName("title");
+    l->addWidget(heading);
+
+    QString serverAddr = QStringLiteral("—");
+    QString stateDir = QStringLiteral("—");
+    try {
+        const auto cfg = siem::fleet::readObject(profilePath);
+        const auto srv = cfg.value("server").toObject();
+        serverAddr = srv.value("host").toString() + ":" + QString::number(srv.value("port").toInt(7443));
+        stateDir = cfg.value("state_dir").toString();
+    } catch (...) {
+    }
+
+    auto *form = new QFormLayout;
+    form->addRow(uiText(QT_TRANSLATE_NOOP("Main", "Компьютер:")), new QLabel(QHostInfo::localHostName()));
+    form->addRow(uiText(QT_TRANSLATE_NOOP("Main", "Главный сервер:")), new QLabel(serverAddr));
+    form->addRow(uiText(QT_TRANSLATE_NOOP("Main", "Профиль агента:")), new QLabel(profilePath));
+    form->addRow(uiText(QT_TRANSLATE_NOOP("Main", "Каталог состояния:")), new QLabel(stateDir));
+    form->addRow(uiText(QT_TRANSLATE_NOOP("Main", "Статус службы:")),
+                 new QLabel(serviceConfigured
+                                ? uiText(QT_TRANSLATE_NOOP("Main", "Установлена и проверена"))
+                                : uiText(QT_TRANSLATE_NOOP("Main", "Профиль создан (требуется проверка/установка службы)"))));
+    l->addLayout(form);
+
+    auto *diagOutput = new QTextEdit;
+    diagOutput->setReadOnly(true);
+    diagOutput->setMaximumHeight(170);
+    diagOutput->setPlaceholderText(uiText(QT_TRANSLATE_NOOP(
+        "Main", "Нажмите «Проверить связь с главным компьютером» для проверки mTLS-канала и сертификатов.")));
+    l->addWidget(diagOutput);
+
+    auto *btns = new QHBoxLayout;
+    auto *checkBtn = new QPushButton(uiText(QT_TRANSLATE_NOOP("Main", "Проверить связь с главным компьютером")));
+    checkBtn->setObjectName("primary");
+    auto *maintBtn = new QPushButton(uiText(QT_TRANSLATE_NOOP("Main", "Обслуживание…")));
+    auto *reconfigBtn = new QPushButton(uiText(QT_TRANSLATE_NOOP("Main", "Сменить роль компьютера…")));
+    auto *closeBtn = new QPushButton(uiText(QT_TRANSLATE_NOOP("Main", "Закрыть")));
+    btns->addWidget(checkBtn);
+    btns->addWidget(maintBtn);
+    btns->addWidget(reconfigBtn);
+    btns->addStretch();
+    btns->addWidget(closeBtn);
+    l->addLayout(btns);
+
+    QObject::connect(checkBtn, &QPushButton::clicked, &d, [&] {
+        const auto script = supportScript("sentinel-maintenance.py");
+        if (script.isEmpty()) {
+            diagOutput->setPlainText("sentinel-maintenance.py not found");
+            return;
+        }
+        QProcess p;
+        p.start("python3", {script, "diagnose", "--config", profilePath});
+        p.waitForFinished(15000);
+        diagOutput->setPlainText(QString::fromUtf8(p.readAllStandardOutput() + p.readAllStandardError()));
+    });
+    QObject::connect(maintBtn, &QPushButton::clicked, &d, [&] {
+        siem::MaintenanceDialog md(&d, languagePref);
+        md.exec();
+    });
+    bool relaunchSetup = false;
+    QObject::connect(reconfigBtn, &QPushButton::clicked, &d, [&] {
+        relaunchSetup = true;
+        d.accept();
+    });
+    QObject::connect(closeBtn, &QPushButton::clicked, &d, &QDialog::accept);
+    d.exec();
+    if (relaunchSetup)
+        QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--setup"});
+    return serviceConfigured || relaunchSetup ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2) {
+        const QString mode = QString::fromLocal8Bit(argv[1]);
+        auto dispatchSubcommand = [&](auto fn) {
+            std::vector<char *> shifted;
+            shifted.reserve(size_t(argc));
+            shifted.push_back(argv[0]);
+            for (int i = 2; i < argc; ++i)
+                shifted.push_back(argv[i]);
+            return fn(int(shifted.size()), shifted.data());
+        };
+        if (mode == "--server-daemon")
+            return dispatchSubcommand(siem::fleet::runServerMain);
+        if (mode == "--agent-daemon")
+            return dispatchSubcommand(siem::fleet::runAgentMain);
+        if (mode == "--ctl")
+            return dispatchSubcommand(siem::fleet::runFleetCtlMain);
+        if (mode == "--verify-update")
+            return dispatchSubcommand(siem::fleet::runUpdateVerifyMain);
+    }
     Application app(argc, argv);
     QCoreApplication::setApplicationName("Sentinel SIEM");
     QCoreApplication::setOrganizationName("Sentinel");
-    QCoreApplication::setApplicationVersion("0.3.0");
+    QCoreApplication::setApplicationVersion("0.4.0");
     app.setStyle("Fusion");
     QFont font(QFontDatabase::families().contains("Google Sans") ? "Google Sans"
                : QFontDatabase::families().contains("Open Sans") ? "Open Sans"
@@ -195,6 +302,10 @@ int main(int argc, char **argv) {
                                            "Main", "Выбрать профиль подключения к серверу управления"))});
     parser.addOption({"setup", uiText(QT_TRANSLATE_NOOP(
                                    "Main", "Настроить роль этого компьютера и создать профили"))});
+    parser.addOption({"server-daemon", "Run embedded main server daemon (--config server.json)"});
+    parser.addOption({"agent-daemon", "Run embedded managed endpoint agent daemon (--config agent.json)"});
+    parser.addOption({"ctl", "Run embedded fleet control CLI (--config console.json <method>)"});
+    parser.addOption({"verify-update", "Run embedded signed release verification tool"});
     parser.addOption(
         {"language", uiText(QT_TRANSLATE_NOOP(
                          "Main", "Язык интерфейса: system, ru_RU, en_US или установленный пакет")),
@@ -205,7 +316,7 @@ int main(int argc, char **argv) {
                                         "Main", "Сохранить снимок окна и завершить")),
                       "file"});
     parser.addOption({"theme", uiText(QT_TRANSLATE_NOOP(
-                                   "Main", "Палитра интерфейса: ember, flow или night")),
+                                   "Main", "Акцент темы Glass: glass, coral, emerald, azure, amber или violet")),
                       "name"});
     parser.addOption({"no-engines", uiText(QT_TRANSLATE_NOOP(
                                         "Main", "Не подключаться к VPP и не запускать DPDK автоматически"))});
@@ -222,12 +333,13 @@ int main(int argc, char **argv) {
     if (initialPage < 0)
         parser.showHelp(2);
     if (parser.isSet("theme")) {
-        if (!QStringList{"ember", "flow", "night"}.contains(parser.value("theme")))
+        const auto val = parser.value("theme").trimmed().toLower();
+        if (val != "glass" && !siem::accentNames().contains(val))
             parser.showHelp(2);
-        qApp->setProperty("themeOverride", parser.value("theme"));
+        qApp->setProperty("themeOverride", siem::normalizeAccent(val));
     }
-    const auto theme =
-        parser.isSet("theme") ? parser.value("theme") : QSettings().value("ui/theme", "ember").toString();
+    const auto theme = siem::normalizeAccent(
+        parser.isSet("theme") ? parser.value("theme") : QSettings().value("ui/accent", "coral").toString());
     app.setPalette(siem::applicationPalette(theme));
     app.setStyleSheet(siem::applicationStyle(theme));
     const bool demo = parser.isSet("demo");
@@ -284,7 +396,8 @@ int main(int argc, char **argv) {
             settings.setValue("deployment/serviceConfigured", serviceInstalled);
             settings.sync();
             if (result.role == siem::DeploymentRole::ManagedEndpoint)
-                return serviceInstalled ? 0 : 1;
+                return runEndpointStatusDialog(nullptr, result.primaryConfiguration, serviceInstalled,
+                                               result.language);
             if (result.role == siem::DeploymentRole::MainServer ||
                 result.role == siem::DeploymentRole::OperatorConsole)
                 automaticFleetProfile = result.consoleConfiguration;
@@ -296,17 +409,8 @@ int main(int argc, char **argv) {
             else if (role == "endpoint") {
                 const bool configured =
                     settings.value("deployment/serviceConfigured", false).toBool();
-                QMessageBox::information(
-                    nullptr,
-                    uiText(QT_TRANSLATE_NOOP("Main", "Управляемый компьютер Sentinel")),
-                    configured
-                        ? uiText(QT_TRANSLATE_NOOP(
-                              "Main", "Агент Sentinel работает как фоновая служба. Для перенастройки "
-                                      "откройте «Настройка Sentinel»."))
-                        : uiText(QT_TRANSLATE_NOOP(
-                              "Main", "Профиль агента создан, но установка службы не подтверждена. "
-                                      "Запустите настройку Sentinel повторно.")));
-                return configured ? 0 : 1;
+                return runEndpointStatusDialog(nullptr, profile, configured,
+                                               languageManager.state().effectiveLocale);
             }
         }
         if (parser.isSet("fleet") || parser.isSet("fleet-connect") ||
@@ -320,11 +424,23 @@ int main(int argc, char **argv) {
                     {}, "JSON (*.json)");
             if (path.isEmpty())
                 return 0;
-            siem::FleetWindow window(siem::fleet::readObject(path));
+            siem::Window window(siem::fleet::readObject(path));
             window.show();
-            if (parser.isSet("smoke-test"))
-                QTimer::singleShot(10000, &window,
-                                   [&] { app.exit(window.authenticated() ? 0 : 3); });
+            if (parser.isSet("smoke-test")) {
+                auto *timer = new QTimer(&window);
+                int elapsed = 0;
+                QObject::connect(timer, &QTimer::timeout, &window, [&] {
+                    elapsed += 150;
+                    if (window.authenticated()) {
+                        timer->stop();
+                        app.exit(window.smokeTest({}, initialPage) ? 0 : 3);
+                    } else if (elapsed >= 10000) {
+                        timer->stop();
+                        app.exit(3);
+                    }
+                });
+                timer->start(150);
+            }
             return app.exec();
         }
         if (demo) {

@@ -19,23 +19,29 @@ $directory = Join-Path $env:ProgramData "Sentinel\$Role"
 New-Item -ItemType Directory -Force $directory | Out-Null
 & icacls.exe $directory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot restrict configuration directory ACL' }
-$config = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json
+$configPathResolved = (Resolve-Path -LiteralPath $ConfigPath).Path
+$configDir = Split-Path $configPathResolved -Parent
+function Resolve-Relative([string]$p) {
+    if ([System.IO.Path]::IsPathRooted($p)) { return $p }
+    return (Join-Path $configDir $p)
+}
+$config = Get-Content -Raw -LiteralPath $configPathResolved | ConvertFrom-Json
 $identity = if ($Role -eq 'agent') { $config.server } else { $config }
 $identityDir = Join-Path $directory ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory $identityDir | Out-Null
 foreach ($field in @('ca','certificate','private_key')) {
     $destination = Join-Path $identityDir "$field.pem"
-    Copy-Item -LiteralPath $identity.$field -Destination $destination
+    Copy-Item -LiteralPath (Resolve-Relative $identity.$field) -Destination $destination
     $identity.$field = $destination
 }
 if ($Role -eq 'agent') {
     $config.state_dir = Join-Path $directory 'state'
     $token = Join-Path $identityDir 'enrollment.token'
-    Copy-Item -LiteralPath $config.enrollment_token_file -Destination $token
+    Copy-Item -LiteralPath (Resolve-Relative $config.enrollment_token_file) -Destination $token
     $config.enrollment_token_file = $token
 } elseif ($config.database.password_file) {
     $passwordFile = Join-Path $identityDir 'postgres-password'
-    Copy-Item -LiteralPath $config.database.password_file -Destination $passwordFile
+    Copy-Item -LiteralPath (Resolve-Relative $config.database.password_file) -Destination $passwordFile
     $config.database.password_file = $passwordFile
 }
 $candidate = Join-Path $identityDir "$Role.json"

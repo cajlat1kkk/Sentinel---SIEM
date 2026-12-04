@@ -1,0 +1,43 @@
+---
+- name: Install Sentinel package on Debian/Ubuntu
+  ansible.builtin.apt:
+    deb: "{{ sentinel_deb_package }}"
+  when: ansible_os_family == "Debian"
+
+- name: Copy Arch/CachyOS package to target
+  ansible.builtin.copy:
+    src: "{{ sentinel_arch_package }}"
+    dest: /tmp/sentinel-siem.pkg.tar.zst
+    mode: "0600"
+  when: ansible_os_family == "Archlinux"
+
+- name: Install Sentinel package on Arch/CachyOS
+  ansible.builtin.command:
+    cmd: pacman -U --noconfirm /tmp/sentinel-siem.pkg.tar.zst
+  when: ansible_os_family == "Archlinux"
+  changed_when: true
+
+- name: Create temporary private staging directory for endpoint bundle
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: sentinel-bundle-
+  register: sentinel_stage
+
+- name: Extract host enrollment bundle from issue-fleet
+  ansible.builtin.unarchive:
+    src: "{{ sentinel_bundle_dir }}/{{ inventory_hostname }}.tar.gz"
+    dest: "{{ sentinel_stage.path }}"
+    mode: "0600"
+
+- name: Configure and enable sentinel-agent systemd service
+  ansible.builtin.command:
+    cmd: >-
+      python3 /usr/share/doc/sentinel-siem/scripts/install-fleet-service.py
+      agent {{ sentinel_stage.path }}/agent.json
+  changed_when: true
+
+- name: Remove temporary staging bundle
+  ansible.builtin.file:
+    path: "{{ sentinel_stage.path }}"
+    state: absent
+

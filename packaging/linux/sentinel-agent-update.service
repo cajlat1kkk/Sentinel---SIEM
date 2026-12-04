@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply staged signed Sentinel agent update
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/libexec/sentinel-siem/apply-agent-update.py
+

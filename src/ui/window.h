@@ -2,68 +2,133 @@
 #include "core/collector.h"
 #include "core/scanner.h"
 #include "core/store.h"
+#include "fleet/repository.h"
+#include "fleet/transport.h"
 #include "network/engines.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileSystemWatcher>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
+#include <QMap>
 #include <QPushButton>
 #include <QSettings>
+#include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryFile>
 #include <QTextEdit>
+#include <QTimer>
+#include <functional>
 #include <memory>
+
 namespace siem {
 class NgfwPage;
 class Chart;
 class GaugeWidget;
-class NetworkMapWidget;
+class SparklineWidget;
+
 class Window : public QMainWindow {
     Q_OBJECT
   public:
     Window(Store &store, bool demo = false);
+    explicit Window(const QJsonObject &fleetConfig, QWidget *parent = nullptr);
+    ~Window() override;
     void navigate(int index);
     bool smokeTest(const QString &screenshot, int finalPage = 0);
+    bool authenticated() const { return authenticated_; }
 
   protected:
     void closeEvent(QCloseEvent *event) override;
 
   private:
-    Store &store_;
-    bool demo_;
-    Collector collector_;
+    using RpcCallback = std::function<void(const QJsonObject &, const QString &)>;
+    struct QueuedRpc {
+        QString method;
+        QJsonObject params;
+        RpcCallback callback;
+    };
+
+    Store *store_ = nullptr;
+    bool demo_ = false;
+    bool fleetMode_ = false;
+    bool authenticated_ = true;
+    QString operatorRole_ = QStringLiteral("admin");
+    QString operatorName_;
+
+    std::unique_ptr<fleet::Repository> localRepo_;
+    std::unique_ptr<fleet::RpcClient> rpcClient_;
+    QList<QueuedRpc> rpcQueue_;
+
+    std::unique_ptr<Collector> collector_;
     Scanner scanner_;
-    Engines engines_;
+    std::unique_ptr<Engines> engines_;
     QSettings settings_;
-    QStackedWidget *stack_;
-    QLabel *title_, *subtitle_, *notice_, *collectorState_, *scanStatus_, *dpdkState_, *vppState_, *footer_;
-    QLineEdit *search_, *scanPath_, *vppSocket_, *ealArgs_;
-    QComboBox *range_, *severity_;
-    QTableWidget *events_, *alerts_, *incidents_, *assets_, *latest_, *rules_, *findings_, *quarantine_,
-        *audit_;
+    QStackedWidget *stack_ = nullptr;
+    QLabel *title_ = nullptr, *subtitle_ = nullptr, *notice_ = nullptr, *collectorState_ = nullptr,
+           *scanStatus_ = nullptr, *dpdkState_ = nullptr, *vppState_ = nullptr, *footer_ = nullptr;
+    QLineEdit *search_ = nullptr, *scanPath_ = nullptr, *vppSocket_ = nullptr, *ealArgs_ = nullptr;
+    QComboBox *range_ = nullptr, *severity_ = nullptr;
+    QLineEdit *eventHostFilter_ = nullptr, *eventCodeFilter_ = nullptr, *eventUserFilter_ = nullptr;
+    QTableWidget *events_ = nullptr, *alerts_ = nullptr, *incidents_ = nullptr, *assets_ = nullptr,
+                 *latest_ = nullptr, *rules_ = nullptr, *findings_ = nullptr, *quarantine_ = nullptr,
+                 *audit_ = nullptr;
+
+    // Unified Enterprise & Fleet views
+    QTableWidget *fleetDevices_ = nullptr, *fleetCommands_ = nullptr, *discoveryTable_ = nullptr;
+    QTableWidget *blockedIpsTable_ = nullptr, *detectionsTable_ = nullptr, *sequencesTable_ = nullptr,
+                 *iocTable_ = nullptr;
+    QTableWidget *radarFlowsTable_ = nullptr, *radarTopTable_ = nullptr;
+    QComboBox *groupCombo_ = nullptr;
+    QLabel *radarStatusLabel_ = nullptr;
+    QTabWidget *assetsTabs_ = nullptr, *rulesTabs_ = nullptr;
+    QList<QWidget *> adminControls_, analystControls_;
+
     QList<QLabel *> metrics_, moduleStates_;
-    QLabel *dpdkPackets_, *dpdkBytes_, *dpdkDrops_, *dpdkBadge_, *vppBadge_, *portHint_, *vppHint_;
-    Chart *chart_;
-    QTextEdit *engineLog_, *reportPreview_;
-    QSpinBox *syslogPort_;
-    QCheckBox *watchScan_, *inlineMode_, *autoCollect_, *autostartEngines_;
-    QList<QPushButton *> nav_;
-    QMap<int, QPushButton *> topNav_;
-    QPushButton *emberTheme_, *flowTheme_, *nightTheme_;
-    QString themeName_ = "ember", lastLightTheme_ = "ember";
-    NgfwPage *ngfw_;
+    QLabel *dpdkPackets_ = nullptr, *dpdkBytes_ = nullptr, *dpdkDrops_ = nullptr, *dpdkBadge_ = nullptr,
+           *vppBadge_ = nullptr, *portHint_ = nullptr, *vppHint_ = nullptr;
+    Chart *chart_ = nullptr;
+    QTextEdit *engineLog_ = nullptr, *reportPreview_ = nullptr;
+    QSpinBox *syslogPort_ = nullptr;
+    QCheckBox *watchScan_ = nullptr, *inlineMode_ = nullptr, *autoCollect_ = nullptr,
+              *autostartEngines_ = nullptr;
+
+    // Glass workspace navigation & customization controls
+    QWidget *sidebar_ = nullptr, *brandTextWrap_ = nullptr, *profileTextWrap_ = nullptr;
+    QPushButton *dockToggleBtn_ = nullptr, *cmdPillBtn_ = nullptr;
+    QPushButton *sidebarOpenBtn_ = nullptr, *sidebarDockBtn_ = nullptr;
+    QMap<int, QPushButton *> navByPage_;
+    QList<QWidget *> sidebarSectionLabels_;
+    QLabel *incidentNavBadge_ = nullptr, *alertNavBadge_ = nullptr;
+    QLabel *sidebarAvatar_ = nullptr, *sidebarName_ = nullptr, *sidebarRole_ = nullptr,
+           *profileAvatar_ = nullptr;
+    QLineEdit *profileNameEdit_ = nullptr, *profileContactEdit_ = nullptr;
+    QMap<QString, QPushButton *> accentSwatches_;
+    QList<QPushButton *> periodButtons_;
+    QSlider *frostSlider_ = nullptr;
+    QLabel *frostValueLabel_ = nullptr;
+    QString accentName_ = QStringLiteral("coral");
+    int frostPercent_ = 85;
+    bool sidebarExpanded_ = true;
+
+    // Dashboard live labels & visuals
+    QLabel *heroStatusPill_ = nullptr, *heroDesc_ = nullptr, *heroRulesVal_ = nullptr,
+           *heroProtectVal_ = nullptr, *schedIncCount_ = nullptr;
+    QLabel *focusIncidents_ = nullptr, *highEvents_ = nullptr, *assetCount_ = nullptr;
+    GaugeWidget *gauge_ = nullptr;
+    QList<SparklineWidget *> sparklines_;
+
+    NgfwPage *ngfw_ = nullptr;
     QTimer searchDebounce_, externalRefresh_;
     int eventPage_[2] = {0, 0};
-    QLabel *pageLabels_[2];
-    QPushButton *previousPage_[2], *nextPage_[2];
-    GaugeWidget *gauge_;
-    NetworkMapWidget *networkMap_;
-    QLabel *focusIncidents_, *highEvents_, *assetCount_;
+    QLabel *pageLabels_[2] = {nullptr, nullptr};
+    QPushButton *previousPage_[2] = {nullptr, nullptr};
+    QPushButton *nextPage_[2] = {nullptr, nullptr};
     QList<Finding> scanFindings_;
     QMap<QString, QString> hashes_;
     QFileSystemWatcher watcher_;
@@ -71,6 +136,12 @@ class Window : public QMainWindow {
     bool dirty_ = true;
     int engineRetry_ = 0;
     std::unique_ptr<QTemporaryFile> sensorPolicy_;
+
+    void buildUi();
+    void callApi(const QString &method, const QJsonObject &params = {}, RpcCallback callback = {});
+    void pumpRpcQueue();
+    void applyRolePermissions();
+
     QWidget *dashboard();
     QWidget *eventsPage(bool alerts);
     QWidget *incidentsPage();
@@ -81,14 +152,33 @@ class Window : public QMainWindow {
     QWidget *reportsPage();
     QWidget *settingsPage();
     void refreshData();
+    void refreshRemotePage(int page);
     void refreshEngines();
-    void applyTheme(const QString &name);
+    void applyAppearance(const QString &accent, int frostPercent);
+    void setSidebarOpen(bool open);
+    void syncProfileLabels();
     void importEvents();
     void exportEvents();
     void incidentDialog();
     void eventDialog(QTableWidget *table);
+    void editAssetDialog();
     void editCorrelation(bool editing);
     void deleteRow(QTableWidget *table, const QString &tableName);
+    void enrollDeviceDialog();
+    void assignDeviceGroupDialog();
+    void runDeviceCommand(const QString &method, const QString &confirmMsg = {});
+    void assignUpdateDialog();
+    void blockIpDialog(const QString &defaultIp = {}, qint64 incidentId = 0);
+    void unblockSelectedIp();
+    void editGroupPolicyDialog();
+    void toggleDetection();
+    void importDetections();
+    void testDetectionDialog();
+    void toggleSequence();
+    void importIoc();
+    void deleteIoc();
+    void coldArchiveDialog();
+    void generateDigestNow();
     void scan();
     void loadHashes();
     void isolate();
@@ -102,5 +192,6 @@ class Window : public QMainWindow {
     QString since() const;
     void notify(const QString &message, bool error = false);
     qint64 selected(QTableWidget *table) const;
+    QJsonObject selectedObject(QTableWidget *table) const;
 };
 } // namespace siem
