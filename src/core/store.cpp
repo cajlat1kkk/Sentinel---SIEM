@@ -1,6 +1,7 @@
 #include "store.h"
 #include "enrich.h"
 #include "normalize.h"
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -831,18 +832,27 @@ QString Store::exportJson() const {
     return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
 }
 QString severityLabel(const QString &v) {
-    return QMap<QString, QString>{{"info", "Информация"},
-                                  {"low", "Низкий"},
-                                  {"medium", "Средний"},
-                                  {"high", "Высокий"},
-                                  {"critical", "Критический"}}
-        .value(v, v);
+    if (v == "info")
+        return QCoreApplication::translate("Store", "Информация");
+    if (v == "low")
+        return QCoreApplication::translate("Store", "Низкий");
+    if (v == "medium")
+        return QCoreApplication::translate("Store", "Средний");
+    if (v == "high")
+        return QCoreApplication::translate("Store", "Высокий");
+    if (v == "critical")
+        return QCoreApplication::translate("Store", "Критический");
+    return v;
 }
 QString statusLabel(const QString &v) {
-    return QMap<QString, QString>{{"open", "Открыт"},
-                                  {"investigating", "Расследование"},
-                                  {"resolved", "Решён"},
-                                  {"false_positive", "Ложное срабатывание"}}
-        .value(v, v);
+    if (v == "open")
+        return QCoreApplication::translate("Store", "Открыт");
+    if (v == "investigating")
+        return QCoreApplication::translate("Store", "Расследование");
+    if (v == "resolved")
+        return QCoreApplication::translate("Store", "Решён");
+    if (v == "false_positive")
+        return QCoreApplication::translate("Store", "Ложное срабатывание");
+    return v;
 }
 } // namespace siem

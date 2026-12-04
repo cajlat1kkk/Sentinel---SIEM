@@ -35,6 +35,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QStandardPaths>
 #include <QStyle>
@@ -116,10 +117,10 @@ QLabel *label(const QString &text, const char *name = nullptr) {
 QIcon icon(int index, const QColor &color = QColor("#aebcdb")) {
     QPixmap pix(48, 48);
     pix.fill(Qt::transparent);
+    pix.setDevicePixelRatio(2.0);
     QPainter p(&pix);
     p.setRenderHint(QPainter::Antialiasing);
-    p.scale(2, 2);
-    p.setPen(QPen(color, 1.65, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     if (index == 0) {
         p.drawRoundedRect(QRectF(4, 4, 16, 16), 3, 3);
         p.drawRect(QRectF(8, 8, 3, 3));
@@ -198,7 +199,7 @@ QIcon icon(int index, const QColor &color = QColor("#aebcdb")) {
     }
     return QIcon(pix);
 }
-QLabel *circleIcon(int index, const QColor &color = QColor("#e65c3d"),
+QLabel *circleIcon(int index, const QColor &color = QColor("#E65C82"),
                    const char *objectName = "circleIcon") {
     auto *l = new QLabel;
     l->setObjectName(objectName);
@@ -228,6 +229,7 @@ QWidget *scrollArea(QWidget *content) {
     s->setWidgetResizable(true);
     s->setWidget(content);
     s->setFrameShape(QFrame::NoFrame);
+    s->verticalScrollBar()->setSingleStep(28);
     return s;
 }
 QTableWidget *table(const QStringList &headers) {
@@ -236,6 +238,8 @@ QTableWidget *table(const QStringList &headers) {
     t->verticalHeader()->hide();
     t->verticalHeader()->setDefaultSectionSize(46);
     t->horizontalHeader()->setStretchLastSection(true);
+    t->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    t->horizontalHeader()->setMinimumSectionSize(72);
     t->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     t->horizontalHeader()->setDefaultSectionSize(140);
     t->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -248,7 +252,36 @@ QTableWidget *table(const QStringList &headers) {
     return t;
 }
 QString localTime(const QVariant &v) {
-    return QDateTime::fromString(v.toString(), Qt::ISODateWithMs).toLocalTime().toString("dd.MM  HH:mm:ss");
+    const auto dt = QDateTime::fromString(v.toString(), Qt::ISODateWithMs);
+    return dt.isValid() ? dt.toLocalTime().toString("dd.MM  HH:mm:ss") : v.toString();
+}
+QString criticalityLabel(const QString &c) {
+    const QString k = c.trimmed().toLower();
+    if (k == "critical")
+        return QCoreApplication::translate("Window", "Критичный");
+    if (k == "high")
+        return QCoreApplication::translate("Window", "Высокий");
+    if (k == "medium")
+        return QCoreApplication::translate("Window", "Средний");
+    if (k == "low")
+        return QCoreApplication::translate("Window", "Низкий");
+    return c;
+}
+QColor pastelSeverityColor(const QString &s) {
+    if (s == "critical")
+        return QColor("#F28B9C");
+    if (s == "high")
+        return QColor("#F0A485");
+    if (s == "medium")
+        return QColor("#E2BD78");
+    return QColor("#9597AE");
+}
+QColor pastelStatusColor(const QString &st) {
+    if (st == "resolved")
+        return QColor("#6CD0B2");
+    if (st == "open")
+        return QColor("#F094A8");
+    return QColor("#B49DF2");
 }
 void populate(QTableWidget *t, const QList<QVariantMap> &rows, const QStringList &keys) {
     const auto selected = t->currentRow() >= 0 ? t->item(t->currentRow(), 0)->data(Qt::UserRole) : QVariant();
@@ -260,31 +293,31 @@ void populate(QTableWidget *t, const QList<QVariantMap> &rows, const QStringList
         const auto &r = rows[row];
         for (int col = 0; col < keys.size(); ++col) {
             auto k = keys[col];
-            QString value = r[k].toString();
-            if (k == "time" || k == "last_seen")
-                value = localTime(r[k]);
-            if (k == "severity")
+            QString rawVal = r[k].toString();
+            QString value = rawVal;
+            if (k == "time" || k == "last_seen" || k == "sla_due")
+                value = rawVal.isEmpty() ? QStringLiteral("—") : localTime(r[k]);
+            else if (k == "severity")
                 value = severityLabel(value);
-            if (k == "status")
+            else if (k == "criticality")
+                value = criticalityLabel(value);
+            else if (k == "status")
                 value = statusLabel(value);
-            if (k == "enabled")
+            else if (k == "enabled")
                 value = r[k].toInt() ? QCoreApplication::translate("Window", "Включено")
                                      : QCoreApplication::translate("Window", "Выключено");
+            else if ((k == "assignee" || k == "owner" || k == "tags") && value.trimmed().isEmpty())
+                value = QStringLiteral("—");
             auto *item = new QTableWidgetItem(value);
             item->setData(Qt::UserRole, r.value("id", r.value("host")));
             item->setData(Qt::UserRole + 1, QJsonObject::fromVariantMap(r));
             item->setToolTip(value);
-            if (k == "severity") {
-                auto s = r[k].toString();
-                item->setForeground(QColor(s == "critical" ? "#b81d38"
-                                           : s == "high"   ? "#d63d55"
-                                           : s == "medium" ? "#c06c0c"
-                                                           : "#6e5d54"));
-            }
-            if (k == "status")
-                item->setForeground(QColor(r[k] == "resolved" ? "#14845b"
-                                           : r[k] == "open"   ? "#c84428"
-                                                              : "#5b46d6"));
+            if (k == "severity" || k == "criticality")
+                item->setForeground(pastelSeverityColor(rawVal.toLower()));
+            else if (k == "status")
+                item->setForeground(pastelStatusColor(rawVal.toLower()));
+            else if (value == QStringLiteral("—"))
+                item->setForeground(QColor("#6E708A"));
             t->setItem(row, col, item);
         }
         if (r.value("id", r.value("host")) == selected)
@@ -338,34 +371,34 @@ void populateJson(QTableWidget *t, const QJsonArray &rows, const QStringList &ke
         for (int col = 0; col < keys.size(); ++col) {
             const auto &k = keys[col];
             const auto val = obj.value(k);
-            QString text = val.toVariant().toString();
-            if (k == "time" || k == "last_seen" || k == "seen" || k == "created" || k == "sla_due")
-                if (!text.isEmpty() && text.contains('T'))
-                    text = localTime(text);
-            if (k == "severity" || k == "level")
+            const QString rawVal = val.toVariant().toString();
+            QString text = rawVal;
+            if (k == "time" || k == "last_seen" || k == "seen" || k == "created" || k == "sla_due" || k == "first_seen")
+                text = rawVal.isEmpty() ? QStringLiteral("—") : (rawVal.contains('T') ? localTime(rawVal) : rawVal);
+            else if (k == "severity" || k == "level")
                 text = severityLabel(text);
-            if (k == "status")
+            else if (k == "criticality")
+                text = criticalityLabel(text);
+            else if (k == "status")
                 text = statusLabel(text);
-            if (k == "enabled")
+            else if (k == "enabled")
                 text = val.toVariant().toInt() ? QCoreApplication::translate("Window", "Включено")
                                                : QCoreApplication::translate("Window", "Выключено");
+            else if (k == "revoked" || k == "managed")
+                text = val.toVariant().toInt() ? QCoreApplication::translate("Window", "Да")
+                                               : QCoreApplication::translate("Window", "Нет");
+            else if ((k == "assignee" || k == "owner" || k == "tags" || k == "expires") && text.trimmed().isEmpty())
+                text = QStringLiteral("—");
             auto *item = new QTableWidgetItem(text);
             item->setData(Qt::UserRole, rowKey);
             item->setData(Qt::UserRole + 1, obj);
             item->setToolTip(text);
-            if (k == "severity" || k == "level") {
-                const auto s = obj.value(k).toString();
-                item->setForeground(QColor(s == "critical" ? "#b81d38"
-                                           : s == "high"   ? "#d63d55"
-                                           : s == "medium" ? "#c06c0c"
-                                                           : "#6e5d54"));
-            }
-            if (k == "status") {
-                const auto st = obj.value(k).toString();
-                item->setForeground(QColor(st == "resolved" ? "#14845b"
-                                           : st == "open"   ? "#c84428"
-                                                            : "#5b46d6"));
-            }
+            if (k == "severity" || k == "level" || k == "criticality")
+                item->setForeground(pastelSeverityColor(rawVal.toLower()));
+            else if (k == "status")
+                item->setForeground(pastelStatusColor(rawVal.toLower()));
+            else if (text == QStringLiteral("—"))
+                item->setForeground(QColor("#6E708A"));
             t->setItem(row, col, item);
         }
         if (selectedKey.isValid() && rowKey == selectedKey)
@@ -456,7 +489,9 @@ void Window::applyRolePermissions() {
 
 void Window::buildUi() {
     const bool demo = demo_;
-    setWindowTitle(fleetMode_ ? "Sentinel SIEM — Fleet Operations" : "Sentinel — Glass Workspace");
+    setWindowTitle(fleetMode_
+                       ? QCoreApplication::translate("Window", "Sentinel SIEM — Управление парком")
+                       : QCoreApplication::translate("Window", "Sentinel SIEM — Панель безопасности"));
     setMinimumSize(1160, 780);
     resize(1600, 1020);
     setWindowIcon(QIcon(":/sentinel.svg"));
@@ -466,47 +501,57 @@ void Window::buildUi() {
     root->setObjectName("root");
     setCentralWidget(root);
     auto *outer = new QHBoxLayout(root);
-    outer->setContentsMargins(16, 16, 16, 16);
-    outer->setSpacing(10);
+    outer->setContentsMargins(18, 18, 18, 18);
+    outer->setSpacing(12);
 
     // ==========================================
-    // LEFT DETACHED TERRACOTTA FROSTED SIDEBAR
+    // LEFT COLLAPSIBLE TWILIGHT-SLATE SIDEBAR
     // ==========================================
     sidebar_ = new QWidget;
     sidebar_->setObjectName("sidebar");
-    sidebar_->setFixedWidth(226);
+    sidebar_->setFixedWidth(246);
     auto *sl = new QVBoxLayout(sidebar_);
-    sl->setContentsMargins(14, 18, 14, 14);
+    sl->setContentsMargins(16, 20, 16, 18);
     sl->setSpacing(6);
 
-    auto *brandRow = new QHBoxLayout;
-    brandRow->setSpacing(10);
-    auto *brandBadge = label("//", "brandBadge");
-    brandBadge->setAlignment(Qt::AlignCenter);
-    brandBadge->setFixedSize(36, 36);
-    brandRow->addWidget(brandBadge);
-
-    brandTextWrap_ = new QWidget;
-    auto *btl = new QVBoxLayout(brandTextWrap_);
-    btl->setContentsMargins(0, 0, 0, 0);
-    btl->setSpacing(0);
-    btl->addWidget(label("Sentinel", "brand"));
-    btl->addWidget(label("Glass workspace", "brandSub"));
-    brandRow->addWidget(brandTextWrap_, 1);
-    sl->addLayout(brandRow);
+    // Top operator profile block (circular avatar + uppercase name)
+    profileBtn_ = button("", "profileBtn");
+    profileBtn_->setFixedHeight(46);
+    profileBtn_->setToolTip(QCoreApplication::translate("Window", "Открыть настройки и профиль"));
+    auto *pRow = new QHBoxLayout(profileBtn_);
+    pRow->setContentsMargins(6, 4, 6, 4);
+    pRow->setSpacing(12);
+    sidebarAvatar_ = label("SA", "sidebarAvatar");
+    sidebarAvatar_->setAlignment(Qt::AlignCenter);
+    sidebarAvatar_->setFixedSize(36, 36);
+    pRow->addWidget(sidebarAvatar_, 0, Qt::AlignVCenter);
+    profileTextWrap_ = new QWidget;
+    auto *ptl = new QVBoxLayout(profileTextWrap_);
+    ptl->setContentsMargins(0, 0, 0, 0);
+    ptl->setSpacing(1);
+    sidebarName_ = label("", "sidebarProfileName");
+    sidebarRole_ = label("", "sidebarProfileRole");
+    ptl->addWidget(sidebarName_);
+    ptl->addWidget(sidebarRole_);
+    pRow->addWidget(profileTextWrap_, 1);
+    sl->addWidget(profileBtn_);
+    connect(profileBtn_, &QPushButton::clicked, this, [this] { navigate(9); });
     sl->addSpacing(8);
 
     cmdPillBtn_ = button(QCoreApplication::translate("Window", "Поиск событий…"), "cmdPill");
-    cmdPillBtn_->setIcon(icon(10, QColor("#f5e6de")));
+    cmdPillBtn_->setFixedHeight(36);
+    cmdPillBtn_->setIcon(icon(10, QColor("#8E90A6")));
     cmdPillBtn_->setIconSize(QSize(14, 14));
     auto *cmdLayout = new QHBoxLayout(cmdPillBtn_);
-    cmdLayout->setContentsMargins(10, 0, 8, 0);
+    cmdLayout->setContentsMargins(10, 4, 8, 4);
     cmdLayout->addStretch();
     auto *kBadge = label("Ctrl+K", "cmdKeyBadge");
+    kBadge->setFixedHeight(22);
+    kBadge->setAlignment(Qt::AlignCenter);
     kBadge->setAttribute(Qt::WA_TransparentForMouseEvents);
-    cmdLayout->addWidget(kBadge);
+    cmdLayout->addWidget(kBadge, 0, Qt::AlignVCenter);
     sl->addWidget(cmdPillBtn_);
-    sl->addSpacing(8);
+    sl->addSpacing(10);
 
     auto *navGroup = new QButtonGroup(this);
     navGroup->setExclusive(true);
@@ -524,71 +569,66 @@ void Window::buildUi() {
         QCoreApplication::translate("Window", "Настройки"),
     };
 
+    auto makeNavButton = [&](int pageIdx) -> QPushButton * {
+        const QString upperTitle = names[pageIdx].toUpper();
+        auto *b = button(upperTitle, "nav");
+        b->setProperty("pageTitle", upperTitle);
+        b->setIcon(icon(pageIdx, QColor("#8E90A6")));
+        b->setIconSize(QSize(17, 17));
+        b->setFixedHeight(36);
+        b->setCheckable(true);
+        b->setToolTip(names[pageIdx]);
+        b->setAccessibleName(names[pageIdx]);
+        if (pageIdx == 2 || pageIdx == 1) {
+            auto *bl = new QHBoxLayout(b);
+            bl->setContentsMargins(8, 0, 8, 0);
+            bl->addStretch();
+            auto *cnt = label("", "navBadge");
+            cnt->setAttribute(Qt::WA_TransparentForMouseEvents);
+            cnt->setFixedHeight(20);
+            cnt->setMinimumWidth(22);
+            cnt->setAlignment(Qt::AlignCenter);
+            if (pageIdx == 1)
+                cnt->setProperty("tone", "alert");
+            cnt->hide();
+            bl->addWidget(cnt, 0, Qt::AlignVCenter);
+            if (pageIdx == 2)
+                incidentNavBadge_ = cnt;
+            else
+                alertNavBadge_ = cnt;
+        }
+        navGroup->addButton(b, pageIdx);
+        navByPage_[pageIdx] = b;
+        connect(b, &QPushButton::clicked, this, [this, pageIdx] { navigate(pageIdx); });
+        return b;
+    };
+
     auto addSection = [&](const QString &titleText, const QList<int> &pages) {
         auto *sec = label(titleText, "navSection");
         sl->addWidget(sec);
         sidebarSectionLabels_ << sec;
-        for (int pageIdx : pages) {
-            auto *b = button(names[pageIdx], "nav");
-            b->setProperty("pageTitle", names[pageIdx]);
-            b->setIcon(icon(pageIdx, QColor("#fff7f2")));
-            b->setIconSize(QSize(17, 17));
-            b->setFixedHeight(38);
-            b->setCheckable(true);
-            b->setToolTip(names[pageIdx]);
-            b->setAccessibleName(names[pageIdx]);
-            if (pageIdx == 2 || pageIdx == 1) {
-                auto *bl = new QHBoxLayout(b);
-                bl->setContentsMargins(8, 0, 10, 0);
-                bl->addStretch();
-                auto *cnt = label("", "navBadge");
-                cnt->setAttribute(Qt::WA_TransparentForMouseEvents);
-                if (pageIdx == 1)
-                    cnt->setProperty("tone", "alert");
-                cnt->hide();
-                bl->addWidget(cnt);
-                if (pageIdx == 2)
-                    incidentNavBadge_ = cnt;
-                else
-                    alertNavBadge_ = cnt;
-            }
-            navGroup->addButton(b, pageIdx);
-            navByPage_[pageIdx] = b;
-            sl->addWidget(b);
-            connect(b, &QPushButton::clicked, this, [this, pageIdx] { navigate(pageIdx); });
-        }
+        for (int pageIdx : pages)
+            sl->addWidget(makeNavButton(pageIdx));
         sl->addSpacing(6);
     };
 
     addSection(isEn ? "MAIN" : "ОСНОВНОЕ", {0, 3, 2, 4});
-    addSection(isEn ? "WORKSPACE" : "ЗАЩИТА", {5, 6, 7, 8});
-    addSection(isEn ? "SYSTEM" : "СИСТЕМА", {9, 1});
+    addSection(isEn ? "WORKSPACE" : "ЗАЩИТА", {5, 6, 7, 8, 1});
 
     sl->addStretch();
+    sidebarStatusNote_ = label(
+        QCoreApplication::translate("Window",
+                                    "Мониторинг периметра, правила Sigma и сетевая телеметрия работают в фоне."),
+        "sidebarStatusNote");
+    sidebarStatusNote_->setWordWrap(true);
+    sl->addWidget(sidebarStatusNote_);
+
     auto *div = new QFrame;
     div->setObjectName("sidebarDivider");
     sl->addWidget(div);
 
-    auto *profileBtn = button("", "profileBtn");
-    profileBtn->setToolTip(QCoreApplication::translate("Window", "Открыть настройки и профиль"));
-    auto *pRow = new QHBoxLayout(profileBtn);
-    pRow->setContentsMargins(6, 4, 6, 4);
-    pRow->setSpacing(10);
-    sidebarAvatar_ = label("SA", "sidebarAvatar");
-    sidebarAvatar_->setAlignment(Qt::AlignCenter);
-    sidebarAvatar_->setFixedSize(32, 32);
-    pRow->addWidget(sidebarAvatar_);
-    profileTextWrap_ = new QWidget;
-    auto *ptl = new QVBoxLayout(profileTextWrap_);
-    ptl->setContentsMargins(0, 0, 0, 0);
-    ptl->setSpacing(1);
-    sidebarName_ = label("", "sidebarProfileName");
-    sidebarRole_ = label("", "sidebarProfileRole");
-    ptl->addWidget(sidebarName_);
-    ptl->addWidget(sidebarRole_);
-    pRow->addWidget(profileTextWrap_, 1);
-    sl->addWidget(profileBtn);
-    connect(profileBtn, &QPushButton::clicked, this, [this] { navigate(9); });
+    // Preferences / Settings pinned at bottom-left matching reference screenshot
+    sl->addWidget(makeNavButton(9));
 
     outer->addWidget(sidebar_);
 
@@ -604,18 +644,18 @@ void Window::buildUi() {
     connect(dockToggleBtn_, &QPushButton::clicked, this, [this] { setSidebarOpen(!sidebarExpanded_); });
 
     // ==========================================
-    // RIGHT MAIN FROSTED BOARD
+    // RIGHT MAIN TWILIGHT-SLATE WORKSPACE BOARD
     // ==========================================
-    auto *surface = new QFrame;
-    surface->setObjectName("surface");
-    auto *bl = new QVBoxLayout(surface);
-    bl->setContentsMargins(26, 22, 26, 16);
+    surface_ = new QFrame;
+    surface_->setObjectName("surface");
+    auto *bl = new QVBoxLayout(surface_);
+    bl->setContentsMargins(26, 20, 26, 16);
     bl->setSpacing(14);
 
     auto *heading = new QHBoxLayout;
     heading->setSpacing(10);
     auto *ht = new QVBoxLayout;
-    ht->setSpacing(3);
+    ht->setSpacing(2);
     title_ = label(pageTitles()[0], "title");
     subtitle_ = label(pageSubtitles()[0], "subtitle");
     ht->addWidget(title_);
@@ -626,25 +666,29 @@ void Window::buildUi() {
     search_ = new QLineEdit;
     search_->setObjectName("globalSearch");
     search_->setPlaceholderText(QCoreApplication::translate("Window", "Поиск…   Ctrl+K"));
-    search_->setMinimumWidth(195);
-    search_->setMaximumWidth(245);
-    search_->addAction(icon(10, QColor("#6e5d54")), QLineEdit::LeadingPosition);
+    search_->setMinimumWidth(190);
+    search_->setMaximumWidth(235);
+    search_->setFixedHeight(36);
+    search_->addAction(icon(10, QColor("#8E90A6")), QLineEdit::LeadingPosition);
     heading->addWidget(search_);
 
     range_ = combo({QCoreApplication::translate("Window", "Последние 24 часа"),
                     QCoreApplication::translate("Window", "Последние 7 дней"),
                     QCoreApplication::translate("Window", "Последние 30 дней")});
     range_->setObjectName("periodSelector");
+    range_->setFixedHeight(36);
     heading->addWidget(range_);
 
     auto *activityLog = button(QCoreApplication::translate("Window", "Журнал аудита"), "quietAction");
-    activityLog->setIcon(icon(8, QColor("#2b221e")));
+    activityLog->setFixedHeight(36);
+    activityLog->setIcon(icon(8, QColor("#C8CADC")));
     activityLog->setIconSize(QSize(14, 14));
     activityLog->setToolTip(QCoreApplication::translate("Window", "Отчёты и журнал аудита действий"));
     connect(activityLog, &QPushButton::clicked, this, [this] { navigate(8); });
     heading->addWidget(activityLog);
 
     auto *importEventsBtn = button(QCoreApplication::translate("Window", "+  Импорт событий"), "darkPill");
+    importEventsBtn->setFixedHeight(36);
     importEventsBtn->setToolTip(QCoreApplication::translate("Window", "Импорт журналов JSONL / Syslog / EVE"));
     connect(importEventsBtn, &QPushButton::clicked, this, &Window::importEvents);
     heading->addWidget(importEventsBtn);
@@ -669,19 +713,26 @@ void Window::buildUi() {
     bl->addWidget(stack_, 1);
 
     auto *bottom = new QHBoxLayout;
+    bottom->setContentsMargins(2, 2, 2, 2);
     footer_ = label(fleetMode_
                         ? QCoreApplication::translate("Window", "●  mTLS Fleet · подключение к серверу…")
                         : (demo ? QCoreApplication::translate("Window", "●  Демо · изолированный режим")
                                 : QCoreApplication::translate("Window", "●  PostgreSQL · локальное рабочее пространство")),
                     "workspaceStatus");
+    footer_->setMinimumHeight(18);
     bottom->addWidget(footer_);
     bottom->addStretch();
     bottom->addWidget(
-        label(QCoreApplication::translate("Window", "Sentinel SIEM  0.4.0  ·  Glass Workspace"),
+        label(QCoreApplication::translate("Window", "Sentinel SIEM  0.4.0  ·  Единая панель безопасности"),
               "workspaceStatus"));
     bl->addLayout(bottom);
 
-    outer->addWidget(surface, 1);
+    outer->addWidget(surface_, 1);
+
+    frostApplyTimer_.setSingleShot(true);
+    frostApplyTimer_.setInterval(70);
+    connect(&frostApplyTimer_, &QTimer::timeout, this,
+            [this] { applyFrostOpacity(!frostSlider_ || !frostSlider_->isSliderDown()); });
 
     connect(cmdPillBtn_, &QPushButton::clicked, this, [this] {
         search_->setFocus();
@@ -769,7 +820,7 @@ void Window::buildUi() {
     refresh_.start();
     externalRefresh_.setInterval(5000);
     connect(&externalRefresh_, &QTimer::timeout, this, [this] {
-        if (isVisible())
+        if (!demo_ && isVisible() && isActiveWindow())
             dirty_ = true;
     });
     externalRefresh_.start();
@@ -813,279 +864,243 @@ QWidget *Window::dashboard() {
     page->setObjectName("dashboard");
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(14);
-    const bool isEn = QLocale().language() == QLocale::English;
+    layout->setSpacing(12);
 
     // ==========================================
-    // ROW 1: HERO ACCENT CARD (left 64%) + TODAY SCHEDULE & QUEUE CARD (right 36%)
+    // ROW 1: FULL-WIDTH INTERACTIVE PERIMETER WORLD MAP
     // ==========================================
-    auto *topRow = new QHBoxLayout;
-    topRow->setSpacing(14);
-
     auto *heroCard = new QFrame;
     heroCard->setObjectName("heroCard");
-    auto *heroMain = new QHBoxLayout(heroCard);
-    heroMain->setContentsMargins(24, 20, 22, 20);
-    heroMain->setSpacing(18);
+    heroCard->setMinimumHeight(246);
+    auto *heroLayout = new QVBoxLayout(heroCard);
+    heroLayout->setContentsMargins(20, 12, 20, 10);
+    heroLayout->setSpacing(4);
 
-    auto *heroLeft = new QVBoxLayout;
-    heroLeft->setSpacing(10);
+    auto *mapHead = new QHBoxLayout;
+    mapHead->setSpacing(12);
+    mapHead->addWidget(label(QCoreApplication::translate("Window", "КАРТА ПЕРИМЕТРА"), "cardTitle"));
+
+    auto *filterCap = new QFrame;
+    filterCap->setObjectName("mapFilterCapsule");
+    auto *fcl = new QHBoxLayout(filterCap);
+    fcl->setContentsMargins(2, 2, 2, 2);
+    fcl->setSpacing(2);
+    auto *mfGroup = new QButtonGroup(this);
+    mfGroup->setExclusive(true);
+    const QList<QPair<QString, QString>> mapFilters = {
+        {QCoreApplication::translate("Window", "Все"), "all"},
+        {QCoreApplication::translate("Window", "Угрозы"), "threats"},
+        {QCoreApplication::translate("Window", "Узлы"), "hosts"},
+        {QCoreApplication::translate("Window", "Потоки"), "flows"},
+    };
+    for (int fi = 0; fi < mapFilters.size(); ++fi) {
+        auto *fb = button(mapFilters[fi].first, "mapFilterBtn");
+        fb->setFixedHeight(24);
+        fb->setCheckable(true);
+        fb->setChecked(fi == 0);
+        mfGroup->addButton(fb, fi);
+        fcl->addWidget(fb);
+        connect(fb, &QPushButton::clicked, this, [this, cat = mapFilters[fi].second] {
+            if (threatMap_)
+                threatMap_->setCategoryFilter(cat);
+        });
+    }
+    mapHead->addWidget(filterCap);
+    mapHead->addStretch();
+
     heroStatusPill_ = label(
         QCoreApplication::translate("Window", "●  Мониторинг периметра · готов"), "heroStatusPill");
     heroStatusPill_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    heroLeft->addWidget(heroStatusPill_);
+    mapHead->addWidget(heroStatusPill_);
+    heroLayout->addLayout(mapHead);
 
-    auto *heroTitle = label(
-        isEn ? "Your security perimeter\nis holding steady today"
-             : "Защита инфраструктуры\nработает в штатном режиме",
-        "heroBigTitle");
-    heroTitle->setWordWrap(true);
-    heroLeft->addWidget(heroTitle);
+    threatMap_ = new WorldThreatMapWidget;
+    threatMap_->setMinimumHeight(198);
+    auto *mapOverlay = new QVBoxLayout(threatMap_);
+    mapOverlay->setContentsMargins(0, 0, 6, 2);
+    mapOverlay->addStretch();
+    auto *zoomRow = new QHBoxLayout;
+    zoomRow->setSpacing(4);
+    zoomRow->addStretch();
+    auto *zoomOutBtn = button("−", "mapZoomBtn");
+    zoomOutBtn->setFixedSize(26, 26);
+    zoomOutBtn->setToolTip(QCoreApplication::translate("Window", "Уменьшить масштаб"));
+    auto *zoomResetBtn = button("↺", "mapZoomBtn");
+    zoomResetBtn->setFixedSize(26, 26);
+    zoomResetBtn->setToolTip(QCoreApplication::translate("Window", "Сбросить масштаб"));
+    auto *zoomInBtn = button("+", "mapZoomBtn");
+    zoomInBtn->setFixedSize(26, 26);
+    zoomInBtn->setToolTip(QCoreApplication::translate("Window", "Увеличить масштаб"));
+    connect(zoomOutBtn, &QPushButton::clicked, threatMap_, &WorldThreatMapWidget::zoomOut);
+    connect(zoomResetBtn, &QPushButton::clicked, threatMap_, &WorldThreatMapWidget::resetView);
+    connect(zoomInBtn, &QPushButton::clicked, threatMap_, &WorldThreatMapWidget::zoomIn);
+    zoomRow->addWidget(zoomOutBtn);
+    zoomRow->addWidget(zoomResetBtn);
+    zoomRow->addWidget(zoomInBtn);
+    mapOverlay->addLayout(zoomRow);
+
+    connect(threatMap_, &WorldThreatMapWidget::nodeActivated, this,
+            [this](int targetPage, const QString &filter) {
+                if (search_ && !filter.isEmpty())
+                    search_->setText(filter);
+                else if (search_ && targetPage != 3)
+                    search_->clear();
+                navigate(targetPage);
+            });
+    heroLayout->addWidget(threatMap_, 1);
+    layout->addWidget(heroCard);
+
+    // ==========================================
+    // ROW 2: ICONIC ASYMMETRIC BENTO (Left 47% Wave Card / Right 53% Bars + 2 Ring KPI Cards)
+    // ==========================================
+    auto *bentoRow = new QHBoxLayout;
+    bentoRow->setSpacing(12);
+
+    // Left: STATS card with smooth dual-layer wave + VIEW DETAILS pill button
+    auto *chartCard = new QFrame;
+    chartCard->setObjectName("chartCard");
+    chartCard->setMinimumHeight(312);
+    chartCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *cl = new QVBoxLayout(chartCard);
+    cl->setContentsMargins(0, 0, 0, 0);
+    cl->setSpacing(0);
+
+    auto *chHeaderWrap = new QWidget;
+    auto *chHeadCol = new QVBoxLayout(chHeaderWrap);
+    chHeadCol->setContentsMargins(20, 14, 18, 4);
+    chHeadCol->setSpacing(5);
+    chHeadCol->addWidget(label(QCoreApplication::translate("Window", "СТАТИСТИКА"), "cardTitle"));
 
     heroDesc_ = label(
-        isEn ? "Continuous log normalization, Sigma rules and firewall telemetry are active."
-             : "Непрерывная нормализация событий, правила Sigma и телеметрия сети активны.",
+        QCoreApplication::translate(
+            "Window", "Непрерывная нормализация событий, правила Sigma и телеметрия сети активны."),
         "heroDesc");
     heroDesc_->setWordWrap(true);
-    heroLeft->addWidget(heroDesc_);
+    chHeadCol->addWidget(heroDesc_);
+    cl->addWidget(chHeaderWrap);
 
-    auto *statsRow = new QHBoxLayout;
-    statsRow->setSpacing(18);
-    auto addHeroStat = [&](QLabel *valueLbl, const QString &caption, bool dividerAfter) {
-        auto *col = new QVBoxLayout;
-        col->setSpacing(2);
-        col->addWidget(valueLbl);
-        col->addWidget(label(caption, "heroStatLabel"));
-        statsRow->addLayout(col);
-        if (dividerAfter) {
-            auto *vd = new QFrame;
-            vd->setObjectName("heroDivider");
-            vd->setFixedHeight(34);
-            statsRow->addWidget(vd);
-        }
-    };
-    heroRulesVal_ = label("0", "heroStatNum");
-    focusIncidents_ = label("0", "heroStatNum");
-    heroProtectVal_ = label("0", "heroStatNum");
-    addHeroStat(heroRulesVal_, QCoreApplication::translate("Window", "правил активно"), true);
-    addHeroStat(focusIncidents_, QCoreApplication::translate("Window", "открытых инцидентов"), true);
-    addHeroStat(heroProtectVal_, QCoreApplication::translate("Window", "закрытых угроз"), false);
-    statsRow->addStretch();
-    heroLeft->addLayout(statsRow);
+    chart_ = new Chart;
+    chart_->setMinimumHeight(185);
+    auto *chartOverlay = new QVBoxLayout(chart_);
+    chartOverlay->setContentsMargins(18, 8, 18, 14);
+    chartOverlay->addStretch();
+    auto *ctaRow = new QHBoxLayout;
+    ctaRow->addStretch();
+    auto *viewDetailsBtn = button(QCoreApplication::translate("Window", "ПОДРОБНЕЕ  →"), "viewDetailsBtn");
+    viewDetailsBtn->setFixedHeight(30);
+    connect(viewDetailsBtn, &QPushButton::clicked, this, [this] { navigate(3); });
+    ctaRow->addWidget(viewDetailsBtn);
+    chartOverlay->addLayout(ctaRow);
+    cl->addWidget(chart_, 1);
 
-    auto *heroBtns = new QHBoxLayout;
-    heroBtns->setSpacing(10);
-    auto *openIncBtn = button(QCoreApplication::translate("Window", "Инциденты  ↗"), "heroWhiteBtn");
-    connect(openIncBtn, &QPushButton::clicked, this, [this] { navigate(2); });
-    auto *addRuleBtn = button(QCoreApplication::translate("Window", "+  Правило NGFW"), "heroGhostBtn");
-    connect(addRuleBtn, &QPushButton::clicked, this, [this] { navigate(5); });
-    heroBtns->addWidget(openIncBtn);
-    heroBtns->addWidget(addRuleBtn);
-    heroBtns->addStretch();
-    heroLeft->addLayout(heroBtns);
-    heroMain->addLayout(heroLeft, 1);
+    bentoRow->addWidget(chartCard, 47);
 
-    gauge_ = new GaugeWidget;
-    gauge_->setFixedSize(168, 168);
-    heroMain->addWidget(gauge_, 0, Qt::AlignCenter);
-    topRow->addWidget(heroCard, 63);
+    // Right column: Top horizontal Ring + Bars card, Bottom split 2 square Ring KPI cards
+    auto *rightCol = new QVBoxLayout;
+    rightCol->setSpacing(12);
 
-    // Schedule / Today Investigation Queue card
-    auto *schedCard = new QFrame;
-    schedCard->setObjectName("scheduleCard");
-    auto *sl = new QVBoxLayout(schedCard);
-    sl->setContentsMargins(20, 18, 20, 16);
-    sl->setSpacing(10);
+    auto *topStatCard = new QFrame;
+    topStatCard->setObjectName("kpiCard");
+    topStatCard->setMinimumHeight(150);
+    topStatCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *tsl = new QHBoxLayout(topStatCard);
+    tsl->setContentsMargins(20, 14, 20, 14);
+    tsl->setSpacing(14);
 
-    const QDate today = QDate::currentDate();
-    const QLocale loc = QLocale();
-    auto *sHead = new QHBoxLayout;
-    sHead->setSpacing(10);
-    sHead->addWidget(label(today.toString("dd"), "dayBigNum"));
-    auto *sDateCol = new QVBoxLayout;
-    sDateCol->setSpacing(1);
-    QString dayName = loc.toString(today, "dddd");
-    if (!dayName.isEmpty())
-        dayName[0] = dayName[0].toUpper();
-    sDateCol->addWidget(label(dayName, "cardTitle"));
-    QString monthYear = loc.toString(today, "MMMM yyyy");
-    if (!monthYear.isEmpty())
-        monthYear[0] = monthYear[0].toUpper();
-    schedIncCount_ = label(monthYear + " · 0 " +
-                               (isEn ? "open alerts" : "инцидентов"),
-                           "cardSub");
-    sDateCol->addWidget(schedIncCount_);
-    sHead->addLayout(sDateCol);
-    sHead->addStretch();
-    auto *schedGo = button("↗", "cardArrow");
-    connect(schedGo, &QPushButton::clicked, this, [this] { navigate(2); });
-    sHead->addWidget(schedGo);
-    sl->addLayout(sHead);
+    auto *tsLeft = new QVBoxLayout;
+    tsLeft->setSpacing(2);
+    ringTop_ = new RingGaugeWidget;
+    tsLeft->addWidget(ringTop_, 0, Qt::AlignLeft);
+    tsLeft->addStretch();
+    QLabel *m0 = label("0", "kpiBigNum");
+    tsLeft->addWidget(m0);
+    tsLeft->addWidget(label(QCoreApplication::translate("Window", "СОБЫТИЯ ЗА ПЕРИОД"), "kpiToneRose"));
+    highEvents_ = label(QString(QCoreApplication::translate("Window", "Критичных: %1")).arg(0), "cardSub");
+    tsLeft->addWidget(highEvents_);
+    tsl->addLayout(tsLeft, 44);
 
-    // 7-day strip (Mon..Sun around today)
-    const int offsetToMon = today.dayOfWeek() - 1;
-    const QDate monday = today.addDays(-offsetToMon);
-    const QStringList dayAbbr = isEn ? QStringList{"M", "T", "W", "T", "F", "S", "S"}
-                                     : QStringList{"П", "В", "С", "Ч", "П", "С", "В"};
-    auto *weekRow = new QHBoxLayout;
-    weekRow->setSpacing(4);
-    for (int d = 0; d < 7; ++d) {
-        const QDate cellDate = monday.addDays(d);
-        auto *cell = new QFrame;
-        cell->setObjectName(cellDate == today ? "dayActiveCell" : "dayCell");
-        auto *cl = new QVBoxLayout(cell);
-        cl->setContentsMargins(2, 5, 2, 5);
-        cl->setSpacing(2);
-        auto *dn = label(dayAbbr[d], "dayName");
-        dn->setAlignment(Qt::AlignCenter);
-        auto *dd = label(QString::number(cellDate.day()), "dayNum");
-        dd->setAlignment(Qt::AlignCenter);
-        cl->addWidget(dn);
-        cl->addWidget(dd);
-        weekRow->addWidget(cell, 1);
-    }
-    sl->addLayout(weekRow);
+    vBars_ = new VerticalBarsWidget;
+    vBars_->setMinimumHeight(110);
+    tsl->addWidget(vBars_, 56);
+    rightCol->addWidget(topStatCard, 1);
 
-    latest_ = table({QCoreApplication::translate("Window", "Угроза"),
-                     QCoreApplication::translate("Window", "Приоритет"),
-                     QCoreApplication::translate("Window", "Статус")});
-    latest_->setObjectName("recentTable");
-    latest_->horizontalHeader()->hide();
-    latest_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    latest_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    latest_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    latest_->verticalHeader()->setDefaultSectionSize(34);
-    latest_->setMinimumHeight(105);
-    latest_->setMaximumHeight(140);
-    latest_->setAlternatingRowColors(false);
-    connect(latest_, &QTableWidget::cellDoubleClicked, this, [this](int, int) { navigate(2); });
-    sl->addWidget(latest_, 1);
-    topRow->addWidget(schedCard, 37);
-    layout->addLayout(topRow);
+    auto *bottomKpiRow = new QHBoxLayout;
+    bottomKpiRow->setSpacing(12);
+
+    // Blue Ring Card (Active Hosts -> Assets)
+    auto *blueCard = button("", "kpiCardButton");
+    blueCard->setMinimumHeight(150);
+    blueCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *blCol = new QVBoxLayout(blueCard);
+    blCol->setContentsMargins(20, 14, 20, 14);
+    blCol->setSpacing(2);
+    ringBlue_ = new RingGaugeWidget;
+    ringBlue_->setRingColor(QColor("#539BE6"));
+    ringBlue_->setProgress(0.68);
+    ringBlue_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    blCol->addWidget(ringBlue_, 0, Qt::AlignLeft);
+    blCol->addStretch();
+    assetCount_ = label("0", "kpiBigNum");
+    assetCount_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    blCol->addWidget(assetCount_);
+    auto *blueTone = label(QCoreApplication::translate("Window", "АКТИВНЫЕ УЗЛЫ"), "kpiToneBlue");
+    blueTone->setAttribute(Qt::WA_TransparentForMouseEvents);
+    blCol->addWidget(blueTone);
+    QLabel *m3 = label(QString(QCoreApplication::translate("Window", "Источников: %1")).arg(0), "cardSub");
+    m3->setAttribute(Qt::WA_TransparentForMouseEvents);
+    blCol->addWidget(m3);
+    connect(blueCard, &QPushButton::clicked, this, [this] { navigate(4); });
+    bottomKpiRow->addWidget(blueCard, 1);
+
+    // Violet Ring Card (Open Incidents -> Incidents)
+    auto *violetCard = button("", "kpiCardButton");
+    violetCard->setMinimumHeight(150);
+    violetCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *vlCol = new QVBoxLayout(violetCard);
+    vlCol->setContentsMargins(20, 14, 20, 14);
+    vlCol->setSpacing(2);
+    ringViolet_ = new RingGaugeWidget;
+    ringViolet_->setRingColor(QColor("#947AE6"));
+    ringViolet_->setProgress(0.42);
+    ringViolet_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    vlCol->addWidget(ringViolet_, 0, Qt::AlignLeft);
+    vlCol->addStretch();
+    QLabel *m1 = label("0", "kpiBigNum");
+    m1->setAttribute(Qt::WA_TransparentForMouseEvents);
+    vlCol->addWidget(m1);
+    auto *violetTone = label(QCoreApplication::translate("Window", "ИНЦИДЕНТЫ"), "kpiToneViolet");
+    violetTone->setAttribute(Qt::WA_TransparentForMouseEvents);
+    vlCol->addWidget(violetTone);
+    focusIncidents_ = label("0", "cardSub");
+    focusIncidents_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    vlCol->addWidget(focusIncidents_);
+    connect(violetCard, &QPushButton::clicked, this, [this] { navigate(2); });
+    bottomKpiRow->addWidget(violetCard, 1);
+
+    rightCol->addLayout(bottomKpiRow, 1);
+    bentoRow->addLayout(rightCol, 53);
+    layout->addLayout(bentoRow);
 
     // ==========================================
-    // ROW 2: 4 KPI CARDS (3 Light Frosted + 1 Accent Card, with Sparklines)
+    // ROW 3: CLASSIC STACKED HATCHED BAR CHART (65%) + NETWORK ENGINE CARD (35%)
     // ==========================================
-    auto *kpiRow = new QHBoxLayout;
-    kpiRow->setSpacing(14);
     sparklines_.clear();
-    metrics_.clear();
-
-    auto makeKpiCard = [&](bool accentCard, int icoIdx, const QString &pillText, const QString &pillTone,
-                           QLabel **valueOut, const QString &titleText, QLabel **subOut,
-                           const QString &sparkTone) {
-        auto *f = new QFrame;
-        f->setObjectName(accentCard ? "kpiAccentCard" : "kpiCard");
-        auto *kl = new QVBoxLayout(f);
-        kl->setContentsMargins(18, 14, 18, 14);
-        kl->setSpacing(8);
-
-        auto *head = new QHBoxLayout;
-        head->addWidget(circleIcon(icoIdx, accentCard ? QColor("#ffffff") : QColor("#4a3d37"),
-                                   accentCard ? "accentCircleIcon" : "circleIcon"));
-        head->addStretch();
-        auto *tp = label(pillText, "trendPill");
-        tp->setProperty("tone", pillTone);
-        head->addWidget(tp);
-        kl->addLayout(head);
-
-        *valueOut = label("0", accentCard ? "kpiAccentValue" : "kpiValue");
-        kl->addWidget(*valueOut);
-
-        auto *foot = new QHBoxLayout;
-        foot->setSpacing(8);
-        auto *textCol = new QVBoxLayout;
-        textCol->setSpacing(1);
-        textCol->addWidget(label(titleText, accentCard ? "kpiAccentLabel" : "kpiLabel"));
-        *subOut = label("0", accentCard ? "kpiAccentSub" : "kpiSub");
-        textCol->addWidget(*subOut);
-        foot->addLayout(textCol, 1);
-
-        auto *spark = new SparklineWidget;
-        spark->setTone(sparkTone);
-        spark->setFixedWidth(74);
-        sparklines_ << spark;
-        foot->addWidget(spark, 0, Qt::AlignBottom);
-        kl->addLayout(foot);
-
-        kpiRow->addWidget(f, 1);
-    };
-
-    QLabel *m0 = nullptr, *m1 = nullptr, *m2 = nullptr, *m3 = nullptr;
-    QLabel *sub0 = nullptr, *sub2 = nullptr;
-    makeKpiCard(false, 3, QCoreApplication::translate("Window", "↗  активен"), "up", &m0,
-                QCoreApplication::translate("Window", "События за период"), &sub0, "accent");
-    makeKpiCard(false, 2, QCoreApplication::translate("Window", "▲  внимание"), "warn", &m1,
-                QCoreApplication::translate("Window", "Открытые инциденты"), &highEvents_, "accent");
-    makeKpiCard(true, 6, QCoreApplication::translate("Window", "●  защита"), "light", &m2,
-                QCoreApplication::translate("Window", "Файлов в карантине"), &sub2, "white");
-    makeKpiCard(false, 4, "↗  99.9%", "up", &assetCount_,
-                QCoreApplication::translate("Window", "Активные узлы"), &m3, "emerald");
-    sub0->setText(QCoreApplication::translate("Window", "журналы и сетевые датчики"));
-    sub2->setText(QCoreApplication::translate("Window", "изолированные угрозы"));
-    metrics_ << m0 << m1 << m2 << m3;
-    layout->addLayout(kpiRow);
-
-    // ==========================================
-    // ROW 3: 6 QUICK ACTION FROSTED TILES
-    // ==========================================
-    auto *actionsRow = new QHBoxLayout;
-    actionsRow->setSpacing(10);
     moduleStates_.clear();
     for (int i = 0; i < 4; ++i)
         moduleStates_ << label("—", "tileSub");
 
-    auto addQuickTile = [&](int icoIdx, const QString &titleText, QLabel *subLbl, auto onClick) {
-        auto *tile = button("", "actionTile");
-        tile->setFixedHeight(56);
-        auto *tl = new QHBoxLayout(tile);
-        tl->setContentsMargins(10, 6, 10, 6);
-        tl->setSpacing(10);
-        auto *ico = circleIcon(icoIdx, QColor("#4a3d37"));
-        ico->setAttribute(Qt::WA_TransparentForMouseEvents);
-        tl->addWidget(ico);
-        auto *col = new QVBoxLayout;
-        col->setSpacing(1);
-        auto *t = label(titleText, "tileTitle");
-        t->setAttribute(Qt::WA_TransparentForMouseEvents);
-        subLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
-        col->addWidget(t);
-        col->addWidget(subLbl);
-        tl->addLayout(col, 1);
-        connect(tile, &QPushButton::clicked, this, onClick);
-        actionsRow->addWidget(tile, 1);
-    };
+    auto *analyticsRow = new QHBoxLayout;
+    analyticsRow->setSpacing(12);
 
-    addQuickTile(1, QCoreApplication::translate("Window", "Оповещения"),
-                 label(QCoreApplication::translate("Window", "Высокий риск"), "tileSub"),
-                 [this] { navigate(1); });
-    addQuickTile(5, QCoreApplication::translate("Window", "Политика NGFW"), moduleStates_[3],
-                 [this] { navigate(5); });
-    addQuickTile(6, QCoreApplication::translate("Window", "Антивирус"), moduleStates_[0],
-                 [this] { navigate(6); });
-    addQuickTile(3, QCoreApplication::translate("Window", "Корреляция"), moduleStates_[2],
-                 [this] { navigate(5); });
-    addQuickTile(8, QCoreApplication::translate("Window", "Отчёт SOC"),
-                 label(QCoreApplication::translate("Window", "HTML / JSON"), "tileSub"),
-                 [this] { navigate(8); });
-    addQuickTile(9, QCoreApplication::translate("Window", "Резервная копия"),
-                 label(QCoreApplication::translate("Window", "PKI и дамп БД"), "tileSub"),
-                 [this] { MaintenanceDialog(this).exec(); });
-    layout->addLayout(actionsRow);
-
-    // ==========================================
-    // ROW 4: STACKED HATCHED BAR CHART (65%) + NETWORK ENGINE CARD (35%)
-    // ==========================================
-    auto *bottomRow = new QHBoxLayout;
-    bottomRow->setSpacing(14);
-
-    auto *chartCard = new QFrame;
-    chartCard->setObjectName("chartCard");
-    auto *cl = new QVBoxLayout(chartCard);
-    cl->setContentsMargins(20, 16, 20, 14);
-    cl->setSpacing(8);
+    auto *barChartCard = new QFrame;
+    barChartCard->setObjectName("chartCard");
+    barChartCard->setMinimumHeight(264);
+    auto *bcl = new QVBoxLayout(barChartCard);
+    bcl->setContentsMargins(20, 14, 20, 12);
+    bcl->setSpacing(8);
 
     auto *chHead = new QHBoxLayout;
+    chHead->setSpacing(10);
     auto *chTitleCol = new QVBoxLayout;
     chTitleCol->setSpacing(4);
     chTitleCol->addWidget(label(QCoreApplication::translate("Window", "Динамика событий безопасности"), "cardTitle"));
@@ -1097,7 +1112,7 @@ QWidget *Window::dashboard() {
     dotThreat->setStyleSheet("background:" + accentColor(accentName_).name() + ";border-radius:4px;");
     auto *dotSys = label("", nullptr);
     dotSys->setFixedSize(9, 9);
-    dotSys->setStyleSheet("background:#181514;border-radius:4px;");
+    dotSys->setStyleSheet("background:#42445C;border-radius:4px;");
     legRow->addWidget(dotThreat);
     legRow->addWidget(label(QCoreApplication::translate("Window", "Сетевые и угрозы"), "cardSub"));
     legRow->addSpacing(8);
@@ -1110,8 +1125,9 @@ QWidget *Window::dashboard() {
 
     auto *seg = new QFrame;
     seg->setObjectName("segCapsule");
+    seg->setFixedHeight(34);
     auto *segl = new QHBoxLayout(seg);
-    segl->setContentsMargins(4, 4, 4, 4);
+    segl->setContentsMargins(3, 3, 3, 3);
     segl->setSpacing(2);
     auto *pGroup = new QButtonGroup(this);
     pGroup->setExclusive(true);
@@ -1121,6 +1137,7 @@ QWidget *Window::dashboard() {
                                 QCoreApplication::translate("Window", "30 дней")};
     for (int idx = 0; idx < pNames.size(); ++idx) {
         auto *pb = button(pNames[idx], "segBtn");
+        pb->setFixedHeight(26);
         pb->setCheckable(true);
         pb->setChecked(idx == 0);
         pGroup->addButton(pb, idx);
@@ -1128,24 +1145,27 @@ QWidget *Window::dashboard() {
         segl->addWidget(pb);
         connect(pb, &QPushButton::clicked, this, [this, idx] { range_->setCurrentIndex(idx); });
     }
-    chHead->addWidget(seg);
+    chHead->addWidget(seg, 0, Qt::AlignVCenter);
 
     auto *recordBtn = button(QCoreApplication::translate("Window", "+  Импорт"), "darkPill");
+    recordBtn->setFixedHeight(34);
     connect(recordBtn, &QPushButton::clicked, this, &Window::importEvents);
-    chHead->addWidget(recordBtn);
-    cl->addLayout(chHead);
+    chHead->addWidget(recordBtn, 0, Qt::AlignVCenter);
+    bcl->addLayout(chHead);
 
-    chart_ = new Chart;
-    chart_->setMinimumHeight(200);
-    cl->addWidget(chart_, 1);
-    bottomRow->addWidget(chartCard, 65);
+    barChart_ = new StackedBarChart;
+    barChart_->setMinimumHeight(186);
+    bcl->addWidget(barChart_, 1);
+    analyticsRow->addWidget(barChartCard, 65);
 
     QVBoxLayout *netCardLayout = nullptr;
     auto *netCard = card(&netCardLayout);
+    netCardLayout->setContentsMargins(18, 14, 18, 14);
+    netCardLayout->setSpacing(8);
     auto *netHead = new QHBoxLayout;
     auto *ntCol = new QVBoxLayout;
     ntCol->setSpacing(1);
-    ntCol->addWidget(label(QCoreApplication::translate("Window", "Сетевой движок"), "cardTitle"));
+    ntCol->addWidget(label(QCoreApplication::translate("Window", "СЕТЕВОЙ ДВИЖОК"), "cardTitle"));
     ntCol->addWidget(label("DPDK + FD.io VPP", "cardSub"));
     netHead->addLayout(ntCol);
     netHead->addStretch();
@@ -1180,10 +1200,94 @@ QWidget *Window::dashboard() {
     dpdkStateRow->addWidget(moduleStates_[1]);
     netCardLayout->addLayout(dpdkStateRow);
     netCardLayout->addStretch();
+    analyticsRow->addWidget(netCard, 35);
 
-    bottomRow->addWidget(netCard, 35);
-    layout->addLayout(bottomRow, 1);
+    layout->addLayout(analyticsRow);
 
+    // ==========================================
+    // ROW 4: FULL-WIDTH RECENT INCIDENTS TABLE + QUICK ACTION TILES
+    // ==========================================
+    QVBoxLayout *incCardLayout = nullptr;
+    auto *incCard = card(&incCardLayout);
+    incCardLayout->setContentsMargins(20, 14, 20, 14);
+    incCardLayout->setSpacing(10);
+    auto *incHead = new QHBoxLayout;
+    incHead->addWidget(label(QCoreApplication::translate("Window", "ПОСЛЕДНИЕ ИНЦИДЕНТЫ"), "cardTitle"));
+    incHead->addStretch();
+
+    QLabel *m2 = label("0", "muted");
+    auto *qLabel = label(QCoreApplication::translate("Window", "Карантин:"), "muted");
+    incHead->addWidget(qLabel);
+    incHead->addWidget(m2);
+    incHead->addSpacing(10);
+    auto *openIncGo = button("↗", "cardArrow");
+    connect(openIncGo, &QPushButton::clicked, this, [this] { navigate(2); });
+    incHead->addWidget(openIncGo);
+    incCardLayout->addLayout(incHead);
+
+    latest_ = table({QCoreApplication::translate("Window", "Угроза"),
+                     QCoreApplication::translate("Window", "Узел"),
+                     QCoreApplication::translate("Window", "Время"),
+                     QCoreApplication::translate("Window", "Приоритет"),
+                     QCoreApplication::translate("Window", "Статус")});
+    latest_->setObjectName("recentTable");
+    latest_->horizontalHeader()->show();
+    latest_->horizontalHeader()->setStretchLastSection(false);
+    latest_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    latest_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    latest_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
+    latest_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
+    latest_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
+    latest_->setColumnWidth(1, 150);
+    latest_->setColumnWidth(2, 160);
+    latest_->setColumnWidth(3, 130);
+    latest_->setColumnWidth(4, 115);
+    latest_->verticalHeader()->setDefaultSectionSize(34);
+    latest_->setMinimumHeight(208);
+    latest_->setMaximumHeight(214);
+    latest_->setAlternatingRowColors(false);
+    connect(latest_, &QTableWidget::cellDoubleClicked, this, [this](int, int) { navigate(2); });
+    incCardLayout->addWidget(latest_);
+
+    auto *quickRow = new QHBoxLayout;
+    quickRow->setSpacing(12);
+    auto addCompactAction = [&](int icoIdx, const QString &titleText, QLabel *subLbl, auto onClick) {
+        auto *tile = button("", "actionTile");
+        tile->setFixedHeight(56);
+        tile->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        auto *tl = new QHBoxLayout(tile);
+        tl->setContentsMargins(10, 9, 16, 9);
+        tl->setSpacing(12);
+        auto *ico = circleIcon(icoIdx, QColor("#DCE0F2"));
+        ico->setFixedSize(36, 36);
+        ico->setAttribute(Qt::WA_TransparentForMouseEvents);
+        tl->addWidget(ico, 0, Qt::AlignVCenter);
+        auto *col = new QVBoxLayout;
+        col->setContentsMargins(0, 0, 0, 0);
+        col->setSpacing(2);
+        auto *t = label(titleText, "tileTitle");
+        t->setAttribute(Qt::WA_TransparentForMouseEvents);
+        subLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        col->addWidget(t);
+        col->addWidget(subLbl);
+        tl->addLayout(col, 1);
+        connect(tile, &QPushButton::clicked, this, onClick);
+        quickRow->addWidget(tile, 1);
+    };
+    addCompactAction(5, QCoreApplication::translate("Window", "Политика NGFW"), moduleStates_[3],
+                     [this] { navigate(5); });
+    addCompactAction(6, QCoreApplication::translate("Window", "Антивирус"), moduleStates_[0],
+                     [this] { navigate(6); });
+    addCompactAction(3, QCoreApplication::translate("Window", "Корреляция"), moduleStates_[2],
+                     [this] { navigate(5); });
+    addCompactAction(9, QCoreApplication::translate("Window", "Резервная копия"),
+                     label(QCoreApplication::translate("Window", "PKI и дамп БД"), "tileSub"),
+                     [this] { MaintenanceDialog(this).exec(); });
+    incCardLayout->addLayout(quickRow);
+    layout->addWidget(incCard);
+
+    metrics_.clear();
+    metrics_ << m0 << m1 << m2 << m3;
     return scrollArea(page);
 }
 QWidget *Window::eventsPage(bool alerts) {
@@ -1198,9 +1302,9 @@ QWidget *Window::eventsPage(bool alerts) {
         auto *filterBar = new QHBoxLayout;
         filterBar->setSpacing(8);
         eventHostFilter_ = new QLineEdit;
-        eventHostFilter_->setPlaceholderText(QCoreApplication::translate("Window", "Узел (host)…"));
+        eventHostFilter_->setPlaceholderText(QCoreApplication::translate("Window", "Узел / имя ПК…"));
         eventCodeFilter_ = new QLineEdit;
-        eventCodeFilter_->setPlaceholderText(QCoreApplication::translate("Window", "EventID / код…"));
+        eventCodeFilter_->setPlaceholderText(QCoreApplication::translate("Window", "Код события / EventID…"));
         eventUserFilter_ = new QLineEdit;
         eventUserFilter_->setPlaceholderText(QCoreApplication::translate("Window", "Пользователь…"));
         for (auto *f : {eventHostFilter_, eventCodeFilter_, eventUserFilter_}) {
@@ -1210,8 +1314,13 @@ QWidget *Window::eventsPage(bool alerts) {
         }
         l->addLayout(filterBar);
 
-        severity_ = combo({QCoreApplication::translate("Window", "Все приоритеты"), "critical", "high",
-                           "medium", "low", "info"});
+        severity_ = new QComboBox;
+        severity_->addItem(QCoreApplication::translate("Window", "Все приоритеты"), QString());
+        severity_->addItem(severityLabel("critical"), QStringLiteral("critical"));
+        severity_->addItem(severityLabel("high"), QStringLiteral("high"));
+        severity_->addItem(severityLabel("medium"), QStringLiteral("medium"));
+        severity_->addItem(severityLabel("low"), QStringLiteral("low"));
+        severity_->addItem(severityLabel("info"), QStringLiteral("info"));
         toolbar->addWidget(severity_);
         connect(severity_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
             eventPage_[0] = 0;
@@ -1234,10 +1343,10 @@ QWidget *Window::eventsPage(bool alerts) {
                      QCoreApplication::translate("Window", "Приоритет"),
                      QCoreApplication::translate("Window", "Сообщение")});
     t->setColumnWidth(0, 65);
-    t->setColumnWidth(1, 155);
-    t->setColumnWidth(2, 130);
-    t->setColumnWidth(3, 150);
-    t->setColumnWidth(4, 130);
+    t->setColumnWidth(1, 170);
+    t->setColumnWidth(2, 155);
+    t->setColumnWidth(3, 160);
+    t->setColumnWidth(4, 145);
     l->addWidget(t, 1);
     const int slot = alerts ? 1 : 0;
     auto *paging = new QHBoxLayout;
@@ -1268,17 +1377,22 @@ QWidget *Window::incidentsPage() {
     QVBoxLayout *l;
     auto *page = card(&l);
     auto *bar = new QHBoxLayout;
-    bar->addWidget(label(QCoreApplication::translate("Window", "Очередь расследований и реагирования SOAR"), "cardTitle"));
-    bar->addStretch();
+    auto *incQueueTitle = label(QCoreApplication::translate("Window", "Очередь расследований и реагирования SOAR"), "cardTitle");
+    bar->addWidget(incQueueTitle);
+    l->addLayout(bar);
+    auto *btnBar = new QHBoxLayout;
+    btnBar->setSpacing(8);
     auto *isoBtn = button(QCoreApplication::translate("Window", "Изолировать узел"), "danger");
     auto *unisoBtn = button(QCoreApplication::translate("Window", "Снять изоляцию"));
     auto *triageBtn = button(QCoreApplication::translate("Window", "Собрать триаж"));
     auto *blockBtn = button(QCoreApplication::translate("Window", "Заблокировать IP…"));
     auto *open = button(QCoreApplication::translate("Window", "Карточка и таймлайн…"), "primary");
     for (auto *b : {isoBtn, unisoBtn, triageBtn, blockBtn, open}) {
-        bar->addWidget(b);
+        btnBar->addWidget(b);
         analystControls_ << b;
     }
+    btnBar->addStretch();
+    l->addLayout(btnBar);
     connect(open, &QPushButton::clicked, this, &Window::incidentDialog);
     connect(isoBtn, &QPushButton::clicked, this, [this] {
         const auto obj = selectedObject(incidents_);
@@ -1301,7 +1415,7 @@ QWidget *Window::incidentsPage() {
                         QMessageBox::Yes) {
                         callApi("commands.isolate",
                                 {{"identity", dev.value("identity").toString()},
-                                 {"reason", QStringLiteral("Incident containment")}},
+                                 {"reason", QCoreApplication::translate("Window", "Изоляция по инциденту")}},
                                 [this](const QJsonObject &, const QString &ce) {
                                     notify(ce.isEmpty() ? QCoreApplication::translate("Window", "Команда изоляции поставлена в очередь агенту") : ce,
                                            !ce.isEmpty());
@@ -1368,7 +1482,6 @@ QWidget *Window::incidentsPage() {
         const auto obj = selectedObject(incidents_);
         blockIpDialog({}, obj.value("id").toInteger());
     });
-    l->addLayout(bar);
     incidents_ = table({"ID",
                         QCoreApplication::translate("Window", "Время"),
                         QCoreApplication::translate("Window", "Угроза"),
@@ -1377,10 +1490,14 @@ QWidget *Window::incidentsPage() {
                         QCoreApplication::translate("Window", "Статус"),
                         QCoreApplication::translate("Window", "Ответственный"),
                         QCoreApplication::translate("Window", "SLA (до)")});
-    incidents_->setColumnWidth(0, 60);
-    incidents_->setColumnWidth(1, 140);
-    incidents_->setColumnWidth(2, 290);
-    incidents_->setColumnWidth(3, 140);
+    incidents_->setColumnWidth(0, 54);
+    incidents_->setColumnWidth(1, 164);
+    incidents_->setColumnWidth(2, 265);
+    incidents_->setColumnWidth(3, 135);
+    incidents_->setColumnWidth(4, 128);
+    incidents_->setColumnWidth(5, 118);
+    incidents_->setColumnWidth(6, 125);
+    incidents_->setColumnWidth(7, 155);
     l->addWidget(incidents_, 1);
     connect(incidents_, &QTableWidget::cellDoubleClicked, this, [this](int, int) { incidentDialog(); });
     return page;
@@ -1431,8 +1548,12 @@ QWidget *Window::assetsPage() {
                      QCoreApplication::translate("Window", "Теги"),
                      QCoreApplication::translate("Window", "Последняя активность"),
                      QCoreApplication::translate("Window", "Источник")});
-    assets_->setColumnWidth(0, 200);
-    assets_->setColumnWidth(1, 145);
+    assets_->setColumnWidth(0, 185);
+    assets_->setColumnWidth(1, 140);
+    assets_->setColumnWidth(2, 125);
+    assets_->setColumnWidth(3, 135);
+    assets_->setColumnWidth(4, 145);
+    assets_->setColumnWidth(5, 190);
     al->addWidget(assets_, 1);
     assetsTabs_->addTab(assetsTab, QCoreApplication::translate("Window", "Активы и критичность"));
 
@@ -1484,7 +1605,7 @@ QWidget *Window::assetsPage() {
                             QCoreApplication::translate("Window", "Статус"),
                             QCoreApplication::translate("Window", "Результат")});
     fl->addWidget(fleetCommands_, 1);
-    assetsTabs_->addTab(fleetTab, QCoreApplication::translate("Window", "Управляемые ПК (Fleet)"));
+    assetsTabs_->addTab(fleetTab, QCoreApplication::translate("Window", "Управляемые ПК"));
 
     // Tab 2: LAN Discovery
     auto *discTab = new QWidget;
@@ -1514,7 +1635,7 @@ QWidget *Window::rulesPage() {
     // Tab 0: Local Firewall / NGFW
     if (store_) {
         ngfw_ = new NgfwPage(*store_, demo_);
-        rulesTabs_->addTab(ngfw_, "Firewall / NGFW");
+        rulesTabs_->addTab(ngfw_, QCoreApplication::translate("Window", "Межсетевой экран (NGFW)"));
         connect(ngfw_, &NgfwPage::notification, this, &Window::notify);
     } else {
         auto *fwPlaceholder = new QWidget;
@@ -1522,7 +1643,7 @@ QWidget *Window::rulesPage() {
         fpl->addWidget(label(QCoreApplication::translate(
             "Window", "В удалённом режиме редактирование политики NGFW выполняется во вкладке «Групповые политики и блок-лист».")));
         fpl->addStretch();
-        rulesTabs_->addTab(fwPlaceholder, "Firewall / NGFW");
+        rulesTabs_->addTab(fwPlaceholder, QCoreApplication::translate("Window", "Межсетевой экран (NGFW)"));
     }
 
     // Tab 1: Group Policies & Active SOAR IP Blocklist
@@ -1635,7 +1756,7 @@ QWidget *Window::rulesPage() {
     seqL->addLayout(seqBar);
     connect(toggleSeqBtn, &QPushButton::clicked, this, &Window::toggleSequence);
     sequencesTable_ = table({"ID",
-                             QCoreApplication::translate("Window", "Цепочка атак (Kill-Chain)"),
+                             QCoreApplication::translate("Window", "Сценарий атаки (Kill-Chain)"),
                              QCoreApplication::translate("Window", "Уровень"),
                              QCoreApplication::translate("Window", "Включено")});
     seqL->addWidget(sequencesTable_, 1);
@@ -1932,7 +2053,7 @@ QWidget *Window::enginesPage() {
                             QCoreApplication::translate("Window", "Пакеты"),
                             QCoreApplication::translate("Window", "Потоки")});
     radarTabs->addTab(radarFlowsTable_, QCoreApplication::translate("Window", "Последние потоки"));
-    radarTabs->addTab(radarTopTable_, QCoreApplication::translate("Window", "Топ источников (Top Talkers)"));
+    radarTabs->addTab(radarTopTable_, QCoreApplication::translate("Window", "Ведущие источники"));
     rl->addWidget(radarTabs, 1);
     l->addWidget(radarCard, 1);
     return scrollArea(page);
@@ -1974,7 +2095,7 @@ QWidget *Window::reportsPage() {
     reportPreview_->setReadOnly(true);
     reportPreview_->setMaximumHeight(190);
     l->addWidget(reportPreview_);
-    l->addWidget(label(QCoreApplication::translate("Window", "Журнал действий (SHA-256 chain)"), "cardTitle"));
+    l->addWidget(label(QCoreApplication::translate("Window", "Журнал аудита (цепочка SHA-256)"), "cardTitle"));
     audit_ = table({QCoreApplication::translate("Window", "Время"),
                     QCoreApplication::translate("Window", "Действие"),
                     QCoreApplication::translate("Window", "Подробности")});
@@ -2015,11 +2136,11 @@ QWidget *Window::settingsPage() {
 
     accentSwatches_.clear();
     const QList<QPair<QString, QString>> swatches = {
-        {"coral", "Коралловый"},
-        {"emerald", "Изумрудный"},
-        {"azure", "Лазурный"},
-        {"amber", "Янтарный"},
-        {"violet", "Фиолетовый"},
+        {"coral", QCoreApplication::translate("Window", "Розовый коралл")},
+        {"emerald", QCoreApplication::translate("Window", "Мягкий изумруд")},
+        {"azure", QCoreApplication::translate("Window", "Небесный синий")},
+        {"amber", QCoreApplication::translate("Window", "Тёплый янтарь")},
+        {"violet", QCoreApplication::translate("Window", "Мягкий аметист")},
     };
     for (const auto &sw : swatches) {
         auto *btn = button("", "accentSwatch");
@@ -2046,7 +2167,17 @@ QWidget *Window::settingsPage() {
     frostSlider_->setRange(40, 100);
     frostSlider_->setValue(frostPercent_);
     connect(frostSlider_, &QSlider::valueChanged, this, [this](int val) {
-        applyAppearance(accentName_, val);
+        frostPercent_ = qBound(40, val, 100);
+        if (frostValueLabel_)
+            frostValueLabel_->setText(
+                QString(QCoreApplication::translate("Window", "Плотность размытия панелей — %1%"))
+                    .arg(frostPercent_));
+        if (!frostApplyTimer_.isActive())
+            frostApplyTimer_.start();
+    });
+    connect(frostSlider_, &QSlider::sliderReleased, this, [this] {
+        frostApplyTimer_.stop();
+        applyFrostOpacity(true);
     });
     fbl->addWidget(frostSlider_);
     al->addWidget(frostBlock);
@@ -2073,13 +2204,16 @@ QWidget *Window::settingsPage() {
     srl->addLayout(sbText, 1);
     auto *sbSeg = new QFrame;
     sbSeg->setObjectName("segCapsule");
+    sbSeg->setFixedHeight(34);
     auto *sbSegL = new QHBoxLayout(sbSeg);
-    sbSegL->setContentsMargins(4, 4, 4, 4);
+    sbSegL->setContentsMargins(3, 3, 3, 3);
     sbSegL->setSpacing(2);
     auto *sbGroup = new QButtonGroup(this);
     sbGroup->setExclusive(true);
     sidebarOpenBtn_ = button(QCoreApplication::translate("Window", "Открыта"), "segBtn");
     sidebarDockBtn_ = button(QCoreApplication::translate("Window", "Компакт"), "segBtn");
+    sidebarOpenBtn_->setFixedHeight(26);
+    sidebarDockBtn_->setFixedHeight(26);
     sidebarOpenBtn_->setCheckable(true);
     sidebarDockBtn_->setCheckable(true);
     sbGroup->addButton(sidebarOpenBtn_);
@@ -2198,7 +2332,8 @@ QWidget *Window::settingsPage() {
     profileAvatar_->setAlignment(Qt::AlignCenter);
     profRow->addWidget(profileAvatar_, 0, Qt::AlignBottom);
 
-    const QString savedName = settings_.value("ui/displayName", isEn ? "SOC Team" : "Команда SOC").toString();
+    const QString savedName =
+        settings_.value("ui/displayName", QCoreApplication::translate("Window", "Команда SOC")).toString();
     const QString savedContact = settings_.value("ui/contact", "soc@sentinel.local").toString();
 
     auto *c1 = new QVBoxLayout;
@@ -2242,7 +2377,7 @@ QWidget *Window::settingsPage() {
     auto *actionsBar = new QHBoxLayout;
     actionsBar->setSpacing(10);
     auto *setup = button(QCoreApplication::translate("Window", "Изменить роль и подключение…"));
-    auto *maintenance = button(isEn ? "Maintenance…" : "Обслуживание…");
+    auto *maintenance = button(QCoreApplication::translate("Window", "Обслуживание…"));
     auto *open = button(QCoreApplication::translate("Window", "Открыть папку приложения"));
     actionsBar->addWidget(setup);
     actionsBar->addWidget(maintenance);
@@ -2284,7 +2419,7 @@ void Window::navigate(int i) {
         btn->setChecked(true);
     for (auto it = navByPage_.cbegin(); it != navByPage_.cend(); ++it) {
         const bool active = (it.key() == i);
-        it.value()->setIcon(icon(it.key(), QColor(active ? "#1b1614" : "#fff7f2")));
+        it.value()->setIcon(icon(it.key(), QColor(active ? "#FFFFFF" : "#8E90A6")));
     }
     dirty_ = true;
     refreshData();
@@ -2292,16 +2427,40 @@ void Window::navigate(int i) {
 
 void Window::setSidebarOpen(bool open) {
     sidebarExpanded_ = open;
-    if (sidebar_)
-        sidebar_->setFixedWidth(open ? 226 : 68);
+    if (sidebar_) {
+        sidebar_->setFixedWidth(open ? 246 : 68);
+        if (auto *sl = qobject_cast<QVBoxLayout *>(sidebar_->layout()))
+            sl->setContentsMargins(open ? 16 : 12, open ? 20 : 18, open ? 16 : 12, open ? 18 : 16);
+    }
     if (brandTextWrap_)
         brandTextWrap_->setVisible(open);
     if (profileTextWrap_)
         profileTextWrap_->setVisible(open);
+    if (profileBtn_) {
+        if (open) {
+            profileBtn_->setMinimumSize(214, 46);
+            profileBtn_->setMaximumSize(214, 46);
+        } else {
+            profileBtn_->setFixedSize(44, 44);
+        }
+        if (auto *pl = qobject_cast<QHBoxLayout *>(profileBtn_->layout())) {
+            pl->setContentsMargins(open ? 6 : 4, 4, open ? 6 : 4, 4);
+            pl->setSpacing(open ? 12 : 0);
+        }
+        profileBtn_->setProperty("docked", !open);
+        profileBtn_->style()->unpolish(profileBtn_);
+        profileBtn_->style()->polish(profileBtn_);
+    }
+    if (sidebarStatusNote_)
+        sidebarStatusNote_->setVisible(open);
     if (cmdPillBtn_) {
         cmdPillBtn_->setText(open ? QCoreApplication::translate("Window", "Поиск событий…") : QString());
+        cmdPillBtn_->setProperty("docked", !open);
+        cmdPillBtn_->setFixedWidth(open ? 214 : 44);
         for (auto *child : cmdPillBtn_->findChildren<QLabel *>())
             child->setVisible(open);
+        cmdPillBtn_->style()->unpolish(cmdPillBtn_);
+        cmdPillBtn_->style()->polish(cmdPillBtn_);
     }
     for (auto *sec : sidebarSectionLabels_)
         sec->setVisible(open);
@@ -2310,7 +2469,7 @@ void Window::setSidebarOpen(bool open) {
         const QString fullTitle = btn->property("pageTitle").toString();
         btn->setText(open ? fullTitle : QString());
         btn->setProperty("docked", !open);
-        btn->setFixedWidth(open ? 198 : 40);
+        btn->setFixedWidth(open ? 214 : 44);
         btn->style()->unpolish(btn);
         btn->style()->polish(btn);
     }
@@ -2329,16 +2488,16 @@ void Window::setSidebarOpen(bool open) {
 }
 
 void Window::syncProfileLabels() {
-    const bool isEn = QLocale().language() == QLocale::English;
-    const QString name = (profileNameEdit_ && !profileNameEdit_->text().trimmed().isEmpty())
-                             ? profileNameEdit_->text().trimmed()
-                             : settings_.value("ui/displayName", isEn ? "SOC Team" : "Команда SOC").toString();
+    const QString name =
+        (profileNameEdit_ && !profileNameEdit_->text().trimmed().isEmpty())
+            ? profileNameEdit_->text().trimmed()
+            : settings_.value("ui/displayName", QCoreApplication::translate("Window", "Команда SOC")).toString();
     const QString role = (profileContactEdit_ && !profileContactEdit_->text().trimmed().isEmpty())
                              ? profileContactEdit_->text().trimmed()
                              : settings_.value("ui/contact", "soc@sentinel.local").toString();
     const QString init = initialsOf(name);
     if (sidebarName_)
-        sidebarName_->setText(name);
+        sidebarName_->setText(name.toUpper());
     if (sidebarRole_)
         sidebarRole_->setText(role);
     if (sidebarAvatar_)
@@ -2349,17 +2508,55 @@ void Window::syncProfileLabels() {
         title_->setText(greetingText(name));
 }
 
+void Window::applyFrostOpacity(bool persist) {
+    frostPercent_ = qBound(40, frostPercent_, 100);
+    if (surface_ && appliedFrost_ != frostPercent_) {
+        surface_->setStyleSheet(surfaceFrostStyle(accentName_, frostPercent_));
+        appliedFrost_ = frostPercent_;
+    }
+    if (persist && !demo_)
+        settings_.setValue("ui/frost", frostPercent_);
+}
+
 void Window::applyAppearance(const QString &accent, int frostPercent) {
-    accentName_ = normalizeAccent(accent);
-    frostPercent_ = qBound(40, frostPercent, 100);
+    const QString normAccent = normalizeAccent(accent);
+    const int clampedFrost = qBound(40, frostPercent, 100);
+    if (normAccent == appliedAccent_ && !appliedAccent_.isEmpty()) {
+        frostPercent_ = clampedFrost;
+        if (frostValueLabel_)
+            frostValueLabel_->setText(
+                QString(QCoreApplication::translate("Window", "Плотность размытия панелей — %1%"))
+                    .arg(frostPercent_));
+        if (frostSlider_ && frostSlider_->value() != frostPercent_) {
+            QSignalBlocker block(frostSlider_);
+            frostSlider_->setValue(frostPercent_);
+        }
+        applyFrostOpacity(true);
+        return;
+    }
+
+    accentName_ = normAccent;
+    frostPercent_ = clampedFrost;
+    if (surface_)
+        surface_->setStyleSheet({});
     qApp->setPalette(applicationPalette(accentName_));
     qApp->setStyleSheet(applicationStyle(accentName_, frostPercent_));
+    appliedAccent_ = accentName_;
+    appliedFrost_ = frostPercent_;
 
     const QColor ac = accentColor(accentName_);
     if (chart_)
         chart_->setAccentColor(ac);
+    if (barChart_)
+        barChart_->setAccentColor(ac);
     if (gauge_)
         gauge_->setAccentColor(ac);
+    if (threatMap_)
+        threatMap_->setAccentColor(ac);
+    if (ringTop_)
+        ringTop_->setRingColor(ac);
+    if (vBars_)
+        vBars_->setAccentColor(ac);
     for (auto *spark : sparklines_)
         spark->setAccentColor(ac);
     if (auto *dot = findChild<QLabel *>("legendAccentDot"))
@@ -2379,14 +2576,13 @@ void Window::applyAppearance(const QString &accent, int frostPercent) {
         it.value()->setProperty("active", active);
         it.value()->setStyleSheet(QString("background:%1;border-radius:15px;border:%2;")
                                       .arg(sw.name(),
-                                           active ? "3px solid #1b1614" : "2px solid rgba(255,255,255,0.88)"));
+                                           active ? "3px solid #FFFFFF" : "2px solid rgba(255,255,255,0.28)"));
     }
 
     if (!demo_) {
         settings_.setValue("ui/accent", accentName_);
         settings_.setValue("ui/frost", frostPercent_);
     }
-    dirty_ = true;
 }
 
 QString Window::since() const {
@@ -2398,7 +2594,7 @@ QString Window::since() const {
 }
 void Window::notify(const QString &message, bool error) {
     notice_->setText(message);
-    notice_->setStyleSheet(error ? "background:#fdeceb;color:#a82438;border-color:#f2b6be;" : "");
+    notice_->setStyleSheet(error ? "background:rgba(230,92,130,0.18);color:#FFD0DC;border-color:rgba(230,92,130,0.52);" : "");
     notice_->show();
 }
 qint64 Window::selected(QTableWidget *t) const {
@@ -2466,7 +2662,7 @@ void Window::refreshData() {
             else {
                 if (severity_->currentIndex() > 0) {
                     sql += " AND severity=?";
-                    args << severity_->currentText();
+                    args << severity_->currentData().toString();
                 }
                 if (eventHostFilter_ && !eventHostFilter_->text().trimmed().isEmpty()) {
                     sql += " AND LOWER(host) LIKE LOWER(?)";
@@ -2632,10 +2828,14 @@ void Window::refreshData() {
             return;
         }
 
-        gauge_->setValues(totalEvents, highEvents);
+        if (gauge_)
+            gauge_->setValues(totalEvents, highEvents);
         highEvents_->setText(
             QString(QCoreApplication::translate("Window", "Критичных: %1")).arg(QLocale().toString(highEvents)));
-        focusIncidents_->setText(QString::number(openIncidents));
+        focusIncidents_->setText(
+            QString(QCoreApplication::translate("Window", "Правил: %1 · Закрыто: %2"))
+                .arg(activeRulesCount)
+                .arg(resolvedIncidents));
         if (heroRulesVal_)
             heroRulesVal_->setText(QString::number(activeRulesCount));
         if (heroProtectVal_)
@@ -2644,19 +2844,73 @@ void Window::refreshData() {
             heroStatusPill_->setText(
                 QString(QCoreApplication::translate("Window", "●  Периметр активен · %1 источников"))
                     .arg(sourceCount));
-        if (schedIncCount_) {
-            const bool isEn = QLocale().language() == QLocale::English;
-            QString mName = QLocale().toString(QDate::currentDate(), "MMMM yyyy");
-            if (!mName.isEmpty())
-                mName[0] = mName[0].toUpper();
-            schedIncCount_->setText(
-                mName + QString(" · %1 ").arg(openIncidents) + (isEn ? "open alerts" : "инцидентов"));
-        }
 
         const int nodes = store_->scalar("SELECT COUNT(*) FROM assets").toInt();
         assetCount_->setText(QString::number(nodes));
+        if (threatMap_) {
+            const auto topInc = store_
+                                    ->rows("SELECT host, title FROM incidents WHERE status IN ('open','investigating') "
+                                           "ORDER BY id DESC LIMIT 1")
+                                    .value(0);
+            const auto topAsset =
+                store_->rows("SELECT host, ip FROM assets ORDER BY last_seen DESC LIMIT 1").value(0);
+            const auto topSrc = store_
+                                    ->rows("SELECT source, COUNT(*) AS cnt FROM events WHERE time>=? "
+                                           "GROUP BY source ORDER BY cnt DESC LIMIT 1",
+                                           {start})
+                                    .value(0);
+            const QString incDetail =
+                topInc.isEmpty()
+                    ? QCoreApplication::translate("Window", "Нет открытых инцидентов")
+                    : QString("%1 · %2").arg(topInc["host"].toString(), topInc["title"].toString());
+            const QString hostDetail =
+                topAsset.isEmpty()
+                    ? QCoreApplication::translate("Window", "Инвентаризация активов")
+                    : QString("%1 (%2)").arg(topAsset["host"].toString(), topAsset["ip"].toString());
+            const QString flowDetail =
+                topSrc.isEmpty()
+                    ? QCoreApplication::translate("Window", "Ожидание входящего потока")
+                    : QString("%1 · %2 %3").arg(topSrc["source"].toString(),
+                                                QLocale().toString(topSrc["cnt"].toLongLong()),
+                                                QCoreApplication::translate("Window", "событий"));
+            const QString hint = QCoreApplication::translate("Window", "Нажмите для перехода →");
+            const QLocale loc;
+            QList<WorldThreatMapWidget::PerimeterNode> mapNodes = {
+                {"flows", "flows", QCoreApplication::translate("Window", "События за период"),
+                 loc.toString(totalEvents), flowDetail, hint,
+                 topSrc.value("source").toString(), 0.17, 0.42, QColor("#58A8F5"), 3, totalEvents > 0},
+                {"core", "core", QCoreApplication::translate("Window", "Центр защиты SOC"),
+                 QString("%1").arg(activeRulesCount),
+                 QString(QCoreApplication::translate("Window", "Активных правил корреляции: %1"))
+                     .arg(activeRulesCount),
+                 hint, QString(), 0.44, 0.62, QColor("#56C6A4"), 5, false},
+                {"hosts", "hosts", QCoreApplication::translate("Window", "Активные узлы"),
+                 QString::number(nodes), hostDetail, hint, QString(), 0.53, 0.22, QColor("#9D82F0"), 4, false},
+                {"threats", "threats", QCoreApplication::translate("Window", "Открытые инциденты"),
+                 QString::number(openIncidents), incDetail, hint,
+                 topInc.value("host").toString(), 0.76, 0.40, QColor("#F2668B"), 2, openIncidents > 0},
+                {"sensor", "flows", QCoreApplication::translate("Window", "Сетевой движок"),
+                 engines_ && engines_->dpdkRunning ? QStringLiteral("ON") : QStringLiteral("DPDK"),
+                 QString(QCoreApplication::translate("Window", "Источников телеметрии: %1 · Карантин: %2"))
+                     .arg(sourceCount)
+                     .arg(isolatedFiles),
+                 hint, QString(), 0.79, 0.76, QColor("#E5A960"), 7, false},
+            };
+            threatMap_->setNodes(mapNodes);
+        }
+        if (ringTop_)
+            ringTop_->setProgress(totalEvents > 0 ? qBound(0.28, 1.0 - double(highEvents) / double(totalEvents), 0.94)
+                                                  : 0.72);
+        if (ringBlue_)
+            ringBlue_->setProgress(nodes > 0 ? qBound(0.28, double(sourceCount) / qMax(1, nodes) * 0.7 + 0.22, 0.92)
+                                             : 0.56);
+        if (ringViolet_)
+            ringViolet_->setProgress(openIncidents > 0
+                                         ? qBound(0.24, double(openIncidents) / double(openIncidents + resolvedIncidents + 2), 0.90)
+                                         : 0.25);
+
         populate(latest_, store_->rows("SELECT * FROM incidents ORDER BY id DESC LIMIT 5"),
-                 {"title", "severity", "status"});
+                 {"title", "host", "time", "severity", "status"});
 
         const int days = range_->currentIndex() == 0 ? 1 : range_->currentIndex() == 1 ? 7 : 30;
         const int count = days == 1 ? 24 : days, chars = days == 1 ? 13 : 10;
@@ -2684,6 +2938,23 @@ void Window::refreshData() {
         }
         chart_->setValues(values, labels);
         chart_->setAccentValues(accentVals);
+        if (barChart_) {
+            barChart_->setValues(values, labels);
+            barChart_->setAccentValues(accentVals);
+        }
+        if (vBars_) {
+            QList<int> quarterSums(4, 0);
+            for (int i = 0; i < count; ++i) {
+                const int qi = qMin(3, (i * 4) / qMax(1, count));
+                quarterSums[qi] += qRound(values[i]);
+            }
+            const QStringList qLabels =
+                days == 1 ? (QLocale().language() == QLocale::English
+                                 ? QStringList{"00h", "06h", "12h", "18h"}
+                                 : QStringList{"00ч", "06ч", "12ч", "18ч"})
+                          : QStringList{"Q1", "Q2", "Q3", "Q4"};
+            vBars_->setBars(quarterSums, qLabels);
+        }
         if (sparklines_.size() >= 4) {
             sparklines_[0]->setValues(values.mid(qMax(0, count - 10)));
             sparklines_[1]->setValues(accentVals.mid(qMax(0, count - 10)));
@@ -2724,9 +2995,36 @@ void Window::refreshRemotePage(int page) {
         metrics_[2]->setText(QString("%1/%2").arg(online).arg(devices));
         metrics_[3]->setText(QString(QCoreApplication::translate("Window", "Покрытие: %1%")).arg(cov));
         if (focusIncidents_)
-            focusIncidents_->setText(QString::number(openInc));
+            focusIncidents_->setText(QString(QCoreApplication::translate("Window", "Онлайн: %1 / %2")).arg(online).arg(devices));
         if (assetCount_)
             assetCount_->setText(QString::number(devices));
+        if (threatMap_) {
+            const QString hint = QCoreApplication::translate("Window", "Нажмите для перехода →");
+            const QLocale loc;
+            QList<WorldThreatMapWidget::PerimeterNode> mapNodes = {
+                {"flows", "flows", QCoreApplication::translate("Window", "События за период"),
+                 loc.toString(events24),
+                 QCoreApplication::translate("Window", "Поток событий mTLS-агентов"),
+                 hint, QString(), 0.17, 0.42, QColor("#58A8F5"), 3, events24 > 0},
+                {"core", "core", QCoreApplication::translate("Window", "Центр защиты SOC"),
+                 QString("%1%").arg(cov),
+                 QString(QCoreApplication::translate("Window", "Покрытие периметра: %1%")).arg(cov),
+                 hint, QString(), 0.44, 0.62, QColor("#56C6A4"), 5, false},
+                {"hosts", "hosts", QCoreApplication::translate("Window", "Активные узлы"),
+                 QString::number(devices),
+                 QString(QCoreApplication::translate("Window", "Онлайн: %1 / %2")).arg(online).arg(devices),
+                 hint, QString(), 0.53, 0.22, QColor("#9D82F0"), 4, false},
+                {"threats", "threats", QCoreApplication::translate("Window", "Открытые инциденты"),
+                 QString::number(openInc),
+                 QCoreApplication::translate("Window", "Инциденты парка агентов"),
+                 hint, QString(), 0.76, 0.40, QColor("#F2668B"), 2, openInc > 0},
+            };
+            threatMap_->setNodes(mapNodes);
+        }
+        if (ringBlue_)
+            ringBlue_->setProgress(devices > 0 ? qBound(0.20, double(online) / double(devices), 0.96) : 0.45);
+        if (ringViolet_)
+            ringViolet_->setProgress(openInc > 0 ? qBound(0.25, double(openInc) / double(openInc + 4), 0.92) : 0.20);
         if (heroStatusPill_)
             heroStatusPill_->setText(
                 QString(QCoreApplication::translate("Window", "●  mTLS Fleet · онлайн %1 / %2"))
@@ -2739,7 +3037,7 @@ void Window::refreshRemotePage(int page) {
     });
     if (page == 0) {
         callApi("incidents.list", {{"limit", 5}}, [this](const QJsonObject &r, const QString &) {
-            populateJson(latest_, r.value("rows").toArray(), {"title", "severity", "status"});
+            populateJson(latest_, r.value("rows").toArray(), {"title", "host", "time", "severity", "status"});
         });
     } else if (page == 1 || page == 3) {
         const int slot = page == 1 ? 1 : 0;
@@ -2748,7 +3046,7 @@ void Window::refreshRemotePage(int page) {
             p["severity"] = "high";
         else {
             if (severity_ && severity_->currentIndex() > 0)
-                p["severity"] = severity_->currentText();
+                p["severity"] = severity_->currentData().toString();
             if (eventHostFilter_ && !eventHostFilter_->text().trimmed().isEmpty())
                 p["host"] = eventHostFilter_->text().trimmed();
             if (eventCodeFilter_ && !eventCodeFilter_->text().trimmed().isEmpty())
@@ -2947,8 +3245,14 @@ void Window::refreshEngines() {
                     "Нет Ethernet-портов на vfio-pci. Привяжите NIC к vfio-pci или используйте PCAP."));
         }
     }
-    engineLog_->setPlainText("DPDK\n" + QString::fromUtf8(QJsonDocument(stats).toJson()) + "\n" +
-                             engines_->diagnostics + "\nVPP\n" + engines_->vppOutput);
+    if (stats.isEmpty() && engines_->diagnostics.isEmpty() && engines_->vppOutput.isEmpty()) {
+        engineLog_->setPlainText(
+            QCoreApplication::translate("Window", "Движки не запущены. Для запуска используйте «Открыть PCAP» или укажите EAL-параметры.") +
+            "\n" + vppState_->text());
+    } else {
+        engineLog_->setPlainText("DPDK\n" + QString::fromUtf8(QJsonDocument(stats).toJson()) + "\n" +
+                                 engines_->diagnostics + "\nVPP\n" + engines_->vppOutput);
+    }
     dirty_ = true;
 }
 void Window::importEvents() {
@@ -3157,8 +3461,12 @@ void Window::editAssetDialog() {
     QDialog d(this);
     d.setWindowTitle(QString(QCoreApplication::translate("Window", "Карточка актива: %1")).arg(host));
     auto *f = new QFormLayout(&d);
-    auto *crit = combo({"low", "medium", "high", "critical"});
-    crit->setCurrentText(obj.value("criticality").toString("medium"));
+    auto *crit = new QComboBox;
+    for (const auto &k : {"low", "medium", "high", "critical"})
+        crit->addItem(criticalityLabel(k), QString::fromLatin1(k));
+    const int critIdx = crit->findData(obj.value("criticality").toString("medium"));
+    if (critIdx >= 0)
+        crit->setCurrentIndex(critIdx);
     auto *owner = new QLineEdit(obj.value("owner").toString());
     auto *tags = new QLineEdit(obj.value("tags").toString());
     f->addRow(QCoreApplication::translate("Window", "Критичность (эскалация инцидентов)"), crit);
@@ -3171,7 +3479,7 @@ void Window::editAssetDialog() {
     if (d.exec() == QDialog::Accepted) {
         callApi("assets.update",
                 {{"host", host},
-                 {"criticality", crit->currentText()},
+                 {"criticality", crit->currentData().toString()},
                  {"owner", owner->text().trimmed()},
                  {"tags", tags->text().trimmed()}},
                 [this](const QJsonObject &, const QString &e) {
@@ -3202,8 +3510,12 @@ void Window::editCorrelation(bool editing) {
     auto *window = new QSpinBox;
     window->setRange(1, 86400);
     window->setValue(r.value("window_seconds").toInt(300));
-    auto *severity = combo({"info", "low", "medium", "high", "critical"});
-    severity->setCurrentText(r.value("severity").toString("high"));
+    auto *severity = new QComboBox;
+    for (const auto &k : {"info", "low", "medium", "high", "critical"})
+        severity->addItem(severityLabel(k), QString::fromLatin1(k));
+    const int sevIdx = severity->findData(r.value("severity").toString("high"));
+    if (sevIdx >= 0)
+        severity->setCurrentIndex(sevIdx);
     auto *enabled = new QCheckBox(QCoreApplication::translate("Window", "Включено"));
     enabled->setChecked(r.value("enabled").toVariant().toInt() != 0);
     f->addRow(QCoreApplication::translate("Window", "Название"), name);
@@ -3230,8 +3542,8 @@ void Window::editCorrelation(bool editing) {
     if (d.exec() != QDialog::Accepted)
         return;
     if (store_) {
-        QVariantList values = {name->text(),    pattern->text(),         threshold->value(),
-                               window->value(), severity->currentText(), int(enabled->isChecked())};
+        QVariantList values = {name->text(),    pattern->text(),                  threshold->value(),
+                               window->value(), severity->currentData().toString(), int(enabled->isChecked())};
         if (id) {
             values << id;
             store_->exec(
@@ -3251,7 +3563,7 @@ void Window::editCorrelation(bool editing) {
                  {"pattern", pattern->text()},
                  {"threshold", threshold->value()},
                  {"window_seconds", window->value()},
-                 {"severity", severity->currentText()},
+                 {"severity", severity->currentData().toString()},
                  {"enabled", enabled->isChecked()}},
                 [this](const QJsonObject &, const QString &e) {
                     if (!e.isEmpty())
@@ -3384,7 +3696,7 @@ void Window::blockIpDialog(const QString &defaultIp, qint64 incidentId) {
     auto *f = new QFormLayout(&d);
     auto *ipEdit = new QLineEdit(defaultIp);
     ipEdit->setPlaceholderText("203.0.113.10");
-    auto *reasonEdit = new QLineEdit("Manual SOAR containment");
+    auto *reasonEdit = new QLineEdit(QCoreApplication::translate("Window", "Ручная блокировка SOAR"));
     auto *ttlSpin = new QSpinBox;
     ttlSpin->setRange(0, 8760);
     ttlSpin->setValue(24);
@@ -3595,9 +3907,13 @@ void Window::testDetectionDialog() {
                         resultLabel->setText(err);
                         return;
                     }
-                    resultLabel->setText(QString("compiled=%1, matched=%2, group_key=%3, reason=%4")
-                                             .arg(res.value("compiled").toBool() ? "true" : "false")
-                                             .arg(res.value("matched").toBool() ? "true" : "false")
+                    resultLabel->setText(
+                        QString(QCoreApplication::translate(
+                                    "Window", "Скомпилировано: %1 · Совпадение: %2 · Ключ: %3 · Причина: %4"))
+                            .arg(res.value("compiled").toBool() ? QCoreApplication::translate("Window", "да")
+                                                                : QCoreApplication::translate("Window", "нет"))
+                            .arg(res.value("matched").toBool() ? QCoreApplication::translate("Window", "да")
+                                                               : QCoreApplication::translate("Window", "нет"))
                                              .arg(res.value("group_key").toString())
                                              .arg(res.value("reason").toString()));
                 });
@@ -4057,12 +4373,34 @@ bool Window::smokeTest(const QString &screenshot, int finalPage) {
         QApplication::processEvents();
         if (stack_->currentIndex() != i)
             return false;
+        if (i == 0) {
+            if (auto *dash = stack_->widget(0)) {
+                for (auto *btn : dash->findChildren<QPushButton *>()) {
+                    if (btn->objectName() == QLatin1String("kpiCardButton") && btn->height() < 145)
+                        return false;
+                    if (btn->objectName() == QLatin1String("actionTile") && btn->height() < 52)
+                        return false;
+                }
+            }
+        }
     }
     navigate(finalPage);
     refreshData();
     QApplication::processEvents();
-    if (!screenshot.isEmpty())
+    if (!screenshot.isEmpty()) {
+        if (qEnvironmentVariableIntValue("SIEM_SCREENSHOT_DOCKED") == 1) {
+            setSidebarOpen(false);
+            QApplication::processEvents();
+        }
+        const int scrollY = qEnvironmentVariableIntValue("SIEM_SCREENSHOT_SCROLL_Y");
+        if (scrollY > 0) {
+            if (auto *sa = qobject_cast<QScrollArea *>(stack_->currentWidget())) {
+                sa->verticalScrollBar()->setValue(scrollY);
+                QApplication::processEvents();
+            }
+        }
         return grab().save(screenshot);
+    }
     return true;
 }
 } // namespace siem

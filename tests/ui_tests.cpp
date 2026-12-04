@@ -86,20 +86,26 @@ class UiTests : public QObject {
     }
     void glassThemeIncludesNativeControlsAndAccents() {
         const auto palette = applicationPalette("coral");
-        QVERIFY(palette.color(QPalette::Base).lightness() > 180);
-        QVERIFY(palette.color(QPalette::Text).lightness() < 80);
+        QVERIFY(palette.color(QPalette::Base).lightness() < 80);
+        QVERIFY(palette.color(QPalette::Text).lightness() > 180);
         qApp->setPalette(palette);
         const QString emeraldStyle = applicationStyle("emerald", 90);
         qApp->setStyleSheet(emeraldStyle);
         QVERIFY(qApp->styleSheet().contains("#surface"));
         QVERIFY(qApp->styleSheet().contains("#sidebar"));
         QVERIFY(qApp->styleSheet().contains("#heroCard"));
-        QVERIFY(qApp->styleSheet().contains("#22b573"));
+        QVERIFY(qApp->styleSheet().contains(accentColor("emerald").name(), Qt::CaseInsensitive));
+        const QString frostLow = surfaceFrostStyle("emerald", 60);
+        const QString frostHigh = surfaceFrostStyle("emerald", 95);
+        QVERIFY(frostLow.contains("#surface"));
+        QVERIFY(frostLow.contains("QPushButton#kpiCardButton"));
+        QVERIFY(frostLow.contains("QPushButton#actionTile"));
+        QVERIFY(frostLow != frostHigh);
         QTemporaryDir dir;
         Store store(dir.filePath("glass.sqlite"));
         NgfwPage page(store, true);
         page.show();
-        QVERIFY(page.findChild<QComboBox *>("ngfwBackend")->palette().color(QPalette::Text).lightness() < 80);
+        QVERIFY(page.findChild<QComboBox *>("ngfwBackend")->palette().color(QPalette::Text).lightness() > 180);
     }
 };
 QTEST_MAIN(UiTests)

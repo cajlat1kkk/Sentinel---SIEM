@@ -30,8 +30,12 @@
 namespace siem {
 class NgfwPage;
 class Chart;
+class StackedBarChart;
 class GaugeWidget;
+class RingGaugeWidget;
 class SparklineWidget;
+class VerticalBarsWidget;
+class WorldThreatMapWidget;
 
 class Window : public QMainWindow {
     Q_OBJECT
@@ -93,6 +97,7 @@ class Window : public QMainWindow {
     QLabel *dpdkPackets_ = nullptr, *dpdkBytes_ = nullptr, *dpdkDrops_ = nullptr, *dpdkBadge_ = nullptr,
            *vppBadge_ = nullptr, *portHint_ = nullptr, *vppHint_ = nullptr;
     Chart *chart_ = nullptr;
+    StackedBarChart *barChart_ = nullptr;
     QTextEdit *engineLog_ = nullptr, *reportPreview_ = nullptr;
     QSpinBox *syslogPort_ = nullptr;
     QCheckBox *watchScan_ = nullptr, *inlineMode_ = nullptr, *autoCollect_ = nullptr,
@@ -100,11 +105,11 @@ class Window : public QMainWindow {
 
     // Glass workspace navigation & customization controls
     QWidget *sidebar_ = nullptr, *brandTextWrap_ = nullptr, *profileTextWrap_ = nullptr;
-    QPushButton *dockToggleBtn_ = nullptr, *cmdPillBtn_ = nullptr;
+    QPushButton *dockToggleBtn_ = nullptr, *cmdPillBtn_ = nullptr, *profileBtn_ = nullptr;
     QPushButton *sidebarOpenBtn_ = nullptr, *sidebarDockBtn_ = nullptr;
     QMap<int, QPushButton *> navByPage_;
     QList<QWidget *> sidebarSectionLabels_;
-    QLabel *incidentNavBadge_ = nullptr, *alertNavBadge_ = nullptr;
+    QLabel *incidentNavBadge_ = nullptr, *alertNavBadge_ = nullptr, *sidebarStatusNote_ = nullptr;
     QLabel *sidebarAvatar_ = nullptr, *sidebarName_ = nullptr, *sidebarRole_ = nullptr,
            *profileAvatar_ = nullptr;
     QLineEdit *profileNameEdit_ = nullptr, *profileContactEdit_ = nullptr;
@@ -112,8 +117,11 @@ class Window : public QMainWindow {
     QList<QPushButton *> periodButtons_;
     QSlider *frostSlider_ = nullptr;
     QLabel *frostValueLabel_ = nullptr;
+    QFrame *surface_ = nullptr;
     QString accentName_ = QStringLiteral("coral");
+    QString appliedAccent_;
     int frostPercent_ = 85;
+    int appliedFrost_ = -1;
     bool sidebarExpanded_ = true;
 
     // Dashboard live labels & visuals
@@ -121,10 +129,13 @@ class Window : public QMainWindow {
            *heroProtectVal_ = nullptr, *schedIncCount_ = nullptr;
     QLabel *focusIncidents_ = nullptr, *highEvents_ = nullptr, *assetCount_ = nullptr;
     GaugeWidget *gauge_ = nullptr;
+    WorldThreatMapWidget *threatMap_ = nullptr;
+    RingGaugeWidget *ringTop_ = nullptr, *ringBlue_ = nullptr, *ringViolet_ = nullptr;
+    VerticalBarsWidget *vBars_ = nullptr;
     QList<SparklineWidget *> sparklines_;
 
     NgfwPage *ngfw_ = nullptr;
-    QTimer searchDebounce_, externalRefresh_;
+    QTimer searchDebounce_, externalRefresh_, frostApplyTimer_;
     int eventPage_[2] = {0, 0};
     QLabel *pageLabels_[2] = {nullptr, nullptr};
     QPushButton *previousPage_[2] = {nullptr, nullptr};
@@ -155,6 +166,7 @@ class Window : public QMainWindow {
     void refreshRemotePage(int page);
     void refreshEngines();
     void applyAppearance(const QString &accent, int frostPercent);
+    void applyFrostOpacity(bool persist);
     void setSidebarOpen(bool open);
     void syncProfileLabels();
     void importEvents();

@@ -220,7 +220,8 @@ int runEndpointStatusDialog(QWidget *parent, const QString &profilePath, bool se
     QObject::connect(checkBtn, &QPushButton::clicked, &d, [&] {
         const auto script = supportScript("sentinel-maintenance.py");
         if (script.isEmpty()) {
-            diagOutput->setPlainText("sentinel-maintenance.py not found");
+            diagOutput->setPlainText(
+                uiText(QT_TRANSLATE_NOOP("Main", "Помощник sentinel-maintenance.py не найден.")));
             return;
         }
         QProcess p;
