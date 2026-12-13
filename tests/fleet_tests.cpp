@@ -804,6 +804,244 @@ class FleetTests final : public QObject {
         repo.dispatch(admin, "sequences.toggle", {{"id", "sentinel-seq-bruteforce-then-success"}, {"enabled", false}});
         QCOMPARE(store.scalar("SELECT enabled FROM sequence_rules WHERE id='sentinel-seq-bruteforce-then-success'").toInt(), 0);
     }
+
+    void agentCapabilitiesAndOptionalModules() {
+        // Legacy manage_firewall / collect_system backward compatibility
+        const auto legacy = parseAgentCapabilities({{"manage_firewall", true}, {"collect_system", false}});
+        QVERIFY(!legacy.collector);
+        QVERIFY(legacy.firewall);
+        QVERIFY(legacy.antivirus);
+        QCOMPARE(legacy.antivirusEngine, QString("auto"));
+        QCOMPARE(legacy.activeModules(), (QJsonArray{"firewall", "antivirus"}));
+
+        // Explicit capabilities block with ClamAV/AV disabled
+        const auto minimal = parseAgentCapabilities(
+            {{"capabilities", QJsonObject{{"collector", true},
+                                          {"firewall", false},
+                                          {"antivirus", QJsonObject{{"enabled", false}, {"engine", "off"}}}}}});
+        QVERIFY(minimal.collector);
+        QVERIFY(!minimal.firewall);
+        QVERIFY(!minimal.antivirus);
+        QCOMPARE(minimal.activeModules(), (QJsonArray{"collector"}));
+
+        // Builtin AV mode works with zero external ClamAV dependency
+        QTemporaryDir dir;
+        QFile eicarFile(dir.filePath("eicar.txt"));
+        QVERIFY(eicarFile.open(QIODevice::WriteOnly));
+        eicarFile.write(QByteArray::fromBase64(
+            "WDVPIVAlQEFQWzRcUFpYNTQoUF4pN0NDKTd9JEVJQ0FSLVNUQU5EQVJELUFOVElWSVJVUy1URVNULUZJTEUhJEgrSCo="));
+        eicarFile.close();
+        std::atomic_bool cancel{false};
+        const auto res = Scanner::scanWithEngine(eicarFile.fileName(), {}, cancel, AvEngine::Builtin);
+        QCOMPARE(res.engineUsed, QString("builtin"));
+        QVERIFY(!res.clamUsed);
+        QVERIFY(res.errors.isEmpty());
+        QCOMPARE(res.findings.size(), 1);
+
+        const auto offRes = Scanner::scanWithEngine(eicarFile.fileName(), {}, cancel, AvEngine::Off);
+        QCOMPARE(offRes.engineUsed, QString("off"));
+        QVERIFY(!offRes.errors.isEmpty());
+
+        // Enrollment persists reported agent capabilities on server
+        Store store(dir.filePath("caps.sqlite"));
+        Repository repo(store);
+        const QString admin(64, 'a'), dev(64, 'e');
+        repo.addOperator(admin, "Admin", "admin");
+        const auto ticket = repo.dispatch(admin, "enrollment.create", {{"identity", dev}});
+        repo.dispatch(dev, "agent.enroll",
+                      {{"token", ticket["token"]},
+                       {"hostname", "light-endpoint"},
+                       {"platform", "linux"},
+                       {"capabilities", QJsonArray{"collector", "antivirus"}}});
+        const auto devices = repo.dispatch(admin, "devices.list", {})["rows"].toArray();
+        QCOMPARE(devices.size(), 1);
+        QCOMPARE(devices[0].toObject()["capabilities"].toString(), QString("[\"collector\",\"antivirus\"]"));
+    }
+
+    void incidentWorkflowHistoryAndRulesReloadRpc() {
+        QTemporaryDir dir;
+        Store store(dir.filePath("wf_rpc.sqlite"));
+        Repository repo(store);
+        const QString admin(64, '1'), analyst(64, '2'), auditor(64, '3');
+        repo.addOperator(admin, "AdminOp", "admin");
+        repo.addOperator(analyst, "AnalystOp", "analyst");
+        repo.addOperator(auditor, "AuditorOp", "auditor");
+
+        // Pre-register asset role via upsert
+        repo.dispatch(analyst, "assets.update",
+                      {{"host", "db-prod-01"},
+                       {"ip", "10.0.10.50"},
+                       {"role", "database"},
+                       {"criticality", "critical"},
+                       {"owner", "dba-team"},
+                       {"tags", "pci"},
+                       {"upsert", true}});
+        const auto assets = repo.dispatch(auditor, "assets.list", {{"search", "database"}})["rows"].toArray();
+        QCOMPARE(assets.size(), 1);
+        QCOMPARE(assets[0].toObject()["role"].toString(), QString("database"));
+
+        // Trigger incident and exercise New -> In Progress -> Resolved via RPC
+        Event ev;
+        ev.host = "db-prod-01";
+        ev.source = "PostgreSQL";
+        ev.severity = "high";
+        ev.message = "Unauthorized dump attempt";
+        store.ingest(ev);
+
+        const auto incs = repo.dispatch(auditor, "incidents.list", {})["rows"].toArray();
+        QCOMPARE(incs.size(), 1);
+        const qint64 incId = incs[0].toObject()["id"].toInteger();
+        QCOMPARE(incs[0].toObject()["status"].toString(), QString("New"));
+        QCOMPARE(repo.dispatch(auditor, "overview", {})["incidents"].toInt(), 1);
+
+        repo.dispatch(analyst, "incidents.update",
+                      {{"id", incId}, {"status", "In Progress"}, {"assignee", "AnalystOp"}, {"note", "Investigating DB logs"}});
+        QCOMPARE(repo.dispatch(auditor, "overview", {})["incidents"].toInt(), 1);
+
+        repo.dispatch(analyst, "incidents.update",
+                      {{"id", incId}, {"status", "Resolved"}, {"assignee", "AnalystOp"}, {"note", "Session terminated"}});
+        QCOMPARE(repo.dispatch(auditor, "overview", {})["incidents"].toInt(), 0);
+
+        const auto updatedInc = repo.dispatch(auditor, "incidents.list", {})["rows"].toArray()[0].toObject();
+        QCOMPARE(updatedInc["status"].toString(), QString("Resolved"));
+        QVERIFY(!updatedInc["closed_at"].toString().isEmpty());
+
+        const auto hist = repo.dispatch(auditor, "incidents.history", {{"id", incId}})["rows"].toArray();
+        QCOMPARE(hist.size(), 3);
+        QCOMPARE(hist[1].toObject()["new_status"].toString(), QString("In Progress"));
+        QCOMPARE(hist[2].toObject()["new_status"].toString(), QString("Resolved"));
+
+        // Hot-reload rules RPC (admin only)
+        QVERIFY_EXCEPTION_THROWN(repo.dispatch(analyst, "detections.reload", {}), std::runtime_error);
+        const auto reloadRes = repo.dispatch(admin, "detections.reload", {});
+        QVERIFY(reloadRes["reloaded"].toBool());
+        QCOMPARE(reloadRes["detections"].toInt(), 25);
+        QCOMPARE(reloadRes["sequences"].toInt(), 3);
+    }
+
+    void activeResponsePipelineAuditEnforceAllowlistTtlAndScan() {
+        QTemporaryDir dir;
+        Store store(dir.filePath("active_resp.sqlite"));
+        Repository repo(store);
+        const QString admin(64, 'a'), analyst(64, 'b'), auditor(64, 'c'), dev(64, 'd');
+        repo.addOperator(admin, "Admin", "admin");
+        repo.addOperator(analyst, "Analyst", "analyst");
+        repo.addOperator(auditor, "Auditor", "auditor");
+
+        repo.protectServerAddress("10.10.0.5", "SIEM Server IP");
+        repo.dispatch(admin, "response.allowlist.add", {{"entry", "10.255.0.0/24"}, {"label", "Management VLAN"}});
+        // System-protected SIEM server IP cannot be deleted from allowlist
+        QVERIFY_EXCEPTION_THROWN(repo.dispatch(admin, "response.allowlist.remove", {{"entry", "10.10.0.5"}}),
+                                 std::runtime_error);
+
+        const auto ticket = repo.dispatch(admin, "enrollment.create", {{"identity", dev}});
+        repo.dispatch(dev, "agent.enroll",
+                      {{"token", ticket["token"]},
+                       {"hostname", "srv-web-01"},
+                       {"platform", "linux"},
+                       {"capabilities", QJsonArray{"collector", "firewall", "antivirus"}}});
+
+        // Save custom detection rule with block_ip Active Response + one with scan_path Active Response
+        repo.dispatch(admin, "detections.save",
+                      {{"rule", QJsonObject{{"id", "custom-ar-block"},
+                                            {"title", "Exploit attempt with auto-ban"},
+                                            {"level", "high"},
+                                            {"detection", QJsonObject{{"selection", QJsonObject{{"message|contains", "rce_payload"}}},
+                                                                      {"condition", "selection"}}},
+                                            {"response", QJsonObject{{"action", "block_ip"},
+                                                                     {"target_field", "source.ip"},
+                                                                     {"ttl_minutes", 15}}}}}});
+        repo.dispatch(admin, "detections.save",
+                      {{"rule", QJsonObject{{"id", "custom-ar-scan"},
+                                            {"title", "Suspicious dropper written"},
+                                            {"level", "high"},
+                                            {"detection", QJsonObject{{"selection", QJsonObject{{"message|contains", "dropper_written"}}},
+                                                                      {"condition", "selection"}}},
+                                            {"response", QJsonObject{{"action", "scan_path"},
+                                                                     {"target_field", "file.path"}}}}}});
+
+        // 1. Default mode is Audit-only (Dry-run): logs intention, does NOT inject drop rules into policy
+        QCOMPARE(repo.dispatch(auditor, "response.config", {})["mode"].toString(), QString("audit"));
+        Event eAudit;
+        eAudit.host = "srv-web-01";
+        eAudit.ip = "198.51.100.44";
+        eAudit.source = "Nginx";
+        eAudit.message = "GET /?q=rce_payload";
+        eAudit.fields = {{"source.ip", "198.51.100.44"}};
+        store.ingest(eAudit);
+
+        const auto auditBlocks = repo.dispatch(auditor, "blocks.list", {})["rows"].toArray();
+        QCOMPARE(auditBlocks.size(), 1);
+        QCOMPARE(auditBlocks[0].toObject()["mode"].toString(), QString("audit"));
+        const auto polInAudit = repo.dispatch(dev, "agent.poll", {})["policy"].toObject()["policy"].toObject();
+        QVERIFY(!polInAudit["firewall"].toObject().contains("rules")); // zero traffic dropped in Audit-only!
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM events WHERE event_code='active_response.would_block_ip'").toInt(), 1);
+
+        // 2. Switch to Enforce mode -> test Anti-Lockout protection on management CIDR & SIEM Server IP
+        repo.dispatch(admin, "response.set_mode", {{"mode", "enforce"}});
+        QCOMPARE(repo.dispatch(auditor, "response.config", {})["mode"].toString(), QString("enforce"));
+        QVERIFY_EXCEPTION_THROWN(repo.dispatch(analyst, "commands.block_ip", {{"ip", "10.10.0.5"}}),
+                                 std::runtime_error);
+
+        Event eProtected;
+        eProtected.host = "srv-web-01";
+        eProtected.ip = "10.255.0.77";
+        eProtected.source = "Nginx";
+        eProtected.message = "GET /?q=rce_payload from admin box";
+        eProtected.fields = {{"source.ip", "10.255.0.77"}};
+        store.ingest(eProtected);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM blocked_ips WHERE ip='10.255.0.77'").toInt(), 0);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM events WHERE event_code='active_response.allowlist_prevented'").toInt(), 1);
+
+        // 3. Real attacker IP in Enforce mode -> drop rule injected BELOW Protected Allowlist accept rules
+        Event eAttack;
+        eAttack.host = "srv-web-01";
+        eAttack.ip = "198.51.100.200";
+        eAttack.source = "Nginx";
+        eAttack.message = "GET /?q=rce_payload from attacker";
+        eAttack.fields = {{"source.ip", "198.51.100.200"}};
+        store.ingest(eAttack);
+
+        const auto polEnforce = repo.dispatch(dev, "agent.poll", {})["policy"].toObject()["policy"].toObject();
+        QVERIFY(validateEndpointPolicy(polEnforce).isEmpty());
+        const auto linuxRules = polEnforce["firewall"].toObject()["linux"].toObject()["rules"].toArray();
+        QVERIFY(linuxRules.size() >= 6); // 2 allow (10.10.0.5) + 2 allow (10.255.0.0/24) + 2 drop (198.51.100.200)
+        QCOMPARE(linuxRules[0].toObject()["action"].toString(), QString("accept"));
+        QCOMPARE(linuxRules.last().toObject()["action"].toString(), QString("drop"));
+
+        // 4. Mandatory TTL auto-expiration removes ban and logs unban event + incident comment
+        store.exec("UPDATE blocked_ips SET expires='2000-01-01T00:00:00.000Z' WHERE ip='198.51.100.200'");
+        QCOMPARE(store.expireActiveBlocks(), 1);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM blocked_ips WHERE ip='198.51.100.200'").toInt(), 0);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM events WHERE event_code='active_response.unblock_expired'").toInt(), 1);
+
+        // 5. Detection -> AV scan_path command -> Agent scan result -> Event stream & Incident card
+        Event eDropper;
+        eDropper.host = "srv-web-01";
+        eDropper.source = "Syslog";
+        eDropper.message = "dropper_written to /var/tmp/evil.bin";
+        eDropper.fields = {{"file.path", "/var/tmp/evil.bin"}};
+        store.ingest(eDropper);
+
+        const qint64 scanIncId =
+            store.scalar("SELECT id FROM incidents WHERE detection_id='custom-ar-scan'").toLongLong();
+        QVERIFY(scanIncId > 0);
+        const auto pollCmds = repo.dispatch(dev, "agent.poll", {})["commands"].toArray();
+        QCOMPARE(pollCmds.size(), 1);
+        const QString cmdId = pollCmds[0].toObject()["id"].toString();
+        QCOMPARE(pollCmds[0].toObject()["kind"].toString(), QString("scan"));
+
+        repo.dispatch(dev, "agent.poll",
+                      {{"results", QJsonArray{QJsonObject{{"id", cmdId},
+                                                          {"ok", true},
+                                                          {"path", "/var/tmp/evil.bin"},
+                                                          {"scanned", 1},
+                                                          {"findings", 1},
+                                                          {"incident_id", scanIncId}}}}});
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM events WHERE event_code='active_response.scan_completed'").toInt(), 1);
+        const auto scanComments = repo.dispatch(auditor, "incidents.comments", {{"id", scanIncId}})["rows"].toArray();
+        QVERIFY(scanComments.size() >= 2); // queued + completed
+    }
 };
 QTEST_GUILESS_MAIN(FleetTests)
 #include "fleet_tests.moc"

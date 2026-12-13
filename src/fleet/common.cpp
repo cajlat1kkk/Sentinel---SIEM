@@ -98,6 +98,68 @@ QJsonObject eventJson(const Event &e) {
         obj.insert("fields", e.fields);
     return obj;
 }
+QJsonArray AgentCapabilities::activeModules() const {
+    QJsonArray modules;
+    if (collector)
+        modules.append(QStringLiteral("collector"));
+    if (firewall)
+        modules.append(QStringLiteral("firewall"));
+    if (antivirus && antivirusEngine != QLatin1String("off"))
+        modules.append(QStringLiteral("antivirus"));
+    return modules;
+}
+
+QJsonObject AgentCapabilities::toJson() const {
+    return {{"collector", collector},
+            {"firewall", firewall},
+            {"antivirus", QJsonObject{{"enabled", antivirus && antivirusEngine != QLatin1String("off")},
+                                      {"engine", antivirus ? antivirusEngine : QStringLiteral("off")}}},
+            {"active_modules", activeModules()}};
+}
+
+AgentCapabilities parseAgentCapabilities(const QJsonObject &config) {
+    AgentCapabilities caps;
+    caps.collector = config.value(QStringLiteral("collect_system")).toBool(true);
+    caps.firewall = config.value(QStringLiteral("manage_firewall")).toBool(false);
+    caps.antivirus = true;
+    caps.antivirusEngine = QStringLiteral("auto");
+
+    if (config.contains(QStringLiteral("capabilities")) && config.value(QStringLiteral("capabilities")).isObject()) {
+        const auto c = config.value(QStringLiteral("capabilities")).toObject();
+        if (c.contains(QStringLiteral("collector")))
+            caps.collector = c.value(QStringLiteral("collector")).toBool(caps.collector);
+        if (c.contains(QStringLiteral("firewall")))
+            caps.firewall = c.value(QStringLiteral("firewall")).toBool(caps.firewall);
+        if (c.contains(QStringLiteral("antivirus"))) {
+            const auto avVal = c.value(QStringLiteral("antivirus"));
+            if (avVal.isBool()) {
+                caps.antivirus = avVal.toBool();
+                caps.antivirusEngine = caps.antivirus ? QStringLiteral("auto") : QStringLiteral("off");
+            } else if (avVal.isString()) {
+                const QString eng = avVal.toString().trimmed().toLower();
+                if (eng == QLatin1String("off") || eng == QLatin1String("disabled") || eng == QLatin1String("none")) {
+                    caps.antivirus = false;
+                    caps.antivirusEngine = QStringLiteral("off");
+                } else if (QStringList{"auto", "clamd", "clamscan", "builtin"}.contains(eng)) {
+                    caps.antivirus = true;
+                    caps.antivirusEngine = eng;
+                }
+            } else if (avVal.isObject()) {
+                const auto avObj = avVal.toObject();
+                caps.antivirus = avObj.value(QStringLiteral("enabled")).toBool(true);
+                const QString eng = avObj.value(QStringLiteral("engine")).toString(QStringLiteral("auto")).trimmed().toLower();
+                if (!caps.antivirus || eng == QLatin1String("off") || eng == QLatin1String("disabled")) {
+                    caps.antivirus = false;
+                    caps.antivirusEngine = QStringLiteral("off");
+                } else if (QStringList{"auto", "clamd", "clamscan", "builtin"}.contains(eng)) {
+                    caps.antivirusEngine = eng;
+                }
+            }
+        }
+    }
+    return caps;
+}
+
 QString nativeBackend() {
 #ifdef Q_OS_WIN
     return "windows";
@@ -120,6 +182,18 @@ QString validateEndpointPolicy(const QJsonObject &p) {
         return "firewall and antivirus objects are required";
     const auto fw = p["firewall"].toObject();
     for (auto it = fw.begin(); it != fw.end(); ++it) {
+        if (it.key() == "rules") {
+            if (!it.value().isArray() || it.value().toArray().size() > 1000)
+                return "Invalid firewall rules summary";
+            for (const auto &rv : it.value().toArray()) {
+                if (!rv.isObject())
+                    return "Invalid firewall rule object";
+                const QString re = validateFirewallRule(rv.toObject());
+                if (!re.isEmpty())
+                    return re;
+            }
+            continue;
+        }
         if (!QStringList{"linux", "windows", "dpdk"}.contains(it.key()) || !it.value().isObject())
             return "Unknown firewall backend";
         auto value = it.value().toObject();

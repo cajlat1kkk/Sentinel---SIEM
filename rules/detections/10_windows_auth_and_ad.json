@@ -1,0 +1,108 @@
+{
+  "rules": [
+    {
+      "id": "sentinel-win-brute-force",
+      "title": "Перебор паролей Windows (4625)",
+      "level": "high",
+      "tags": ["attack.credential_access", "attack.t1110"],
+      "logsource": {"product": "windows", "service": "security"},
+      "detection": {
+        "selection": {"EventID": "4625"},
+        "condition": "selection"
+      },
+      "threshold": {"count": 10, "window_seconds": 300, "group_by": ["source.ip"]}
+    },
+    {
+      "id": "sentinel-win-password-spray",
+      "title": "Распыление паролей Windows (4625)",
+      "level": "high",
+      "tags": ["attack.credential_access", "attack.t1110.003"],
+      "logsource": {"product": "windows", "service": "security"},
+      "detection": {
+        "selection": {"EventID": "4625"},
+        "condition": "selection"
+      },
+      "threshold": {"count": 20, "window_seconds": 600, "group_by": ["source.ip"]}
+    },
+    {
+      "id": "sentinel-win-account-lockout",
+      "title": "Блокировка учётной записи Windows (4740)",
+      "level": "medium",
+      "tags": ["attack.credential_access", "attack.t1110"],
+      "logsource": {"product": "windows", "service": "security"},
+      "detection": {
+        "selection": {"EventID": "4740"},
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-account-created",
+      "title": "Создание новой учётной записи",
+      "level": "medium",
+      "tags": ["attack.persistence", "attack.t1136"],
+      "detection": {
+        "sel_win": {"EventID": "4720"},
+        "sel_linux": {"event.action": "user_create"},
+        "condition": "sel_win or sel_linux"
+      }
+    },
+    {
+      "id": "sentinel-priv-group-add",
+      "title": "Добавление пользователя в привилегированную группу",
+      "level": "high",
+      "tags": ["attack.persistence", "attack.privilege_escalation", "attack.t1098"],
+      "detection": {
+        "sel_win": {
+          "EventID": ["4728", "4732", "4756"],
+          "TargetUserName|contains": ["admin", "Администраторы", "Domain Admins", "Enterprise Admins", "Schema Admins"]
+        },
+        "sel_linux_mod": {
+          "event.action": "group_member_add",
+          "group.name": ["sudo", "wheel", "admin"]
+        },
+        "sel_linux_cmd": {
+          "CommandLine|re": "(?i)usermod\\s+.*-(aG|G)\\s+.*(sudo|wheel)"
+        },
+        "condition": "1 of sel_*"
+      }
+    },
+    {
+      "id": "sentinel-win-offhours-admin-logon",
+      "title": "Вход администратора вне рабочего времени",
+      "level": "medium",
+      "tags": ["attack.initial_access", "attack.t1078"],
+      "logsource": {"product": "windows", "service": "security"},
+      "detection": {
+        "selection": {
+          "EventID": "4624",
+          "LogonType": ["10", "2"],
+          "user.name|re": "(?i)(admin|администратор)"
+        },
+        "condition": "selection"
+      },
+      "outside_hours": {"start": 8, "end": 20}
+    },
+    {
+      "id": "sentinel-ad-kerberoasting-rc4",
+      "title": "Подозрение на Kerberoasting (RC4 TGS 4769)",
+      "level": "high",
+      "tags": ["attack.credential_access", "attack.t1558.003"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {"event.code": "4769", "threat.hint": "kerberoast_rc4"},
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-ad-dcsync",
+      "title": "Подозрение на атаку DCSync (репликация AD 4662)",
+      "level": "critical",
+      "tags": ["attack.credential_access", "attack.t1003.006"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {"event.code": "4662", "threat.hint": "dcsync"},
+        "condition": "selection"
+      }
+    }
+  ]
+}

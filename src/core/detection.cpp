@@ -22,6 +22,40 @@ QString normalizeLevel(const QString &lvl) {
     return {};
 }
 
+bool parseActiveResponseSpec(const QJsonObject &json, ActiveResponseSpec &spec, QString *error) {
+    if (!json.contains("response") || json.value("response").isNull())
+        return true;
+    if (!json.value("response").isObject()) {
+        if (error)
+            *error = "response must be an object";
+        return false;
+    }
+    const auto ro = json.value("response").toObject();
+    const QString act = ro.value("action").toString().trimmed().toLower();
+    if (act.isEmpty() || act == "none")
+        return true;
+    if (act == "block_ip") {
+        spec.action = QStringLiteral("block_ip");
+        spec.targetField = ro.value("target_field").toString("source.ip").trimmed();
+        spec.ttlMinutes = ro.value("ttl_minutes").toInt(30);
+        if (spec.ttlMinutes < 1 || spec.ttlMinutes > 43200) {
+            if (error)
+                *error = "response.ttl_minutes must be 1..43200";
+            return false;
+        }
+        return true;
+    }
+    if (act == "scan_path" || act == "scan_file") {
+        spec.action = QStringLiteral("scan_path");
+        spec.targetField = ro.value("target_field").toString("file.path").trimmed();
+        spec.ttlMinutes = 30;
+        return true;
+    }
+    if (error)
+        *error = "Unsupported response.action: " + act;
+    return false;
+}
+
 QString mappedFieldName(const QString &sigmaField) {
     static const QMap<QString, QString> map{
         {"EventID", "event.code"},
@@ -541,6 +575,8 @@ DetectionRule DetectionRule::compile(const QJsonObject &json, QString *error) {
             return {};
         }
     }
+    if (!parseActiveResponseSpec(json, r.response, error))
+        return {};
 
     const auto det = json.value("detection").toObject();
     if (det.isEmpty() || !det.contains("condition")) {
@@ -735,6 +771,8 @@ SequenceRule SequenceRule::compile(const QJsonObject &json, QString *error) {
         sr.tags << v.toString();
     for (const auto &v : json.value("group_by").toArray())
         sr.groupBy << v.toString().trimmed();
+    if (!parseActiveResponseSpec(json, sr.response, error))
+        return {};
     const auto stagesArr = json.value("stages").toArray();
     if (stagesArr.size() < 2) {
         if (error)

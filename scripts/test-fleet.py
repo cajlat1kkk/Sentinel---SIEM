@@ -185,6 +185,8 @@ def main():
             (work / "scan").mkdir()
             agent = start("siem-agent", "--config", config)
             wait_for(lambda: len(rpc("devices.list")["rows"]) == 1)
+            enrolled_dev = rpc("devices.list")["rows"][0]
+            assert "antivirus" in json.loads(enrolled_dev.get("capabilities", "[]")), enrolled_dev
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
                 udp.sendto(json.dumps({"message": "fleet-delivery-online", "severity": "info"}).encode(), ("127.0.0.1", udp_port))
             wait_for(lambda: rpc("events.list", {"search": "fleet-delivery-online"})["rows"])

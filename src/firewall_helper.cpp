@@ -1,6 +1,7 @@
 #include "core/firewall.h"
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QProcess>
 #include <QTextStream>
@@ -100,15 +101,148 @@ static int applyWindows(const QJsonArray &rules) {
     return code;
 }
 #endif
+
+#ifdef Q_OS_LINUX
+static int applyNftScript(const QString &script, QTextStream &err) {
+    const QString nft = QFile::exists("/usr/sbin/nft") ? "/usr/sbin/nft" : "/usr/bin/nft";
+    if (!QFile::exists(nft)) {
+        err << "nft binary not found in /usr/sbin or /usr/bin\n";
+        return 3;
+    }
+    auto run = [&](bool check) {
+        QProcess p;
+        QProcessEnvironment env;
+        env.insert("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        env.insert("LC_ALL", "C");
+        p.setProcessEnvironment(env);
+        // Never use a shell (sh -c); invoke nft directly with fixed argv and feed validated ruleset via stdin.
+        p.start(nft, check ? QStringList{"--check", "-f", "-"} : QStringList{"-f", "-"});
+        if (!p.waitForStarted(5000)) {
+            err << p.errorString() << '\n';
+            return false;
+        }
+        p.write(script.toUtf8());
+        p.closeWriteChannel();
+        if (!p.waitForFinished(15000)) {
+            p.kill();
+            p.waitForFinished();
+            err << "nft timed out\n";
+            return false;
+        }
+        err << p.readAllStandardError();
+        return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    };
+    if (!run(true))
+        return 3;
+    if (!run(false))
+        return 4;
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    auto args = app.arguments();
+    const auto args = app.arguments();
     QTextStream err(stderr);
-    if (args.size() != 3 || args[1] != "--apply") {
-        err << "Usage: siem-firewall-helper --apply policy.json\n";
+    QTextStream out(stdout);
+
+    if (args.size() >= 2 && args[1] == "--ban-ip") {
+        QString ip;
+        int ttlSeconds = -1;
+        bool auditOnly = false;
+        QStringList allowlist;
+        for (int i = 2; i < args.size(); ++i) {
+            if (args[i] == "--ttl" && i + 1 < args.size()) {
+                bool ok = false;
+                ttlSeconds = args[++i].toInt(&ok);
+                if (!ok)
+                    ttlSeconds = -1;
+            } else if (args[i] == "--allow" && i + 1 < args.size()) {
+                allowlist << args[++i];
+            } else if (args[i] == "--audit-only") {
+                auditOnly = true;
+            } else if (ip.isEmpty() && !args[i].startsWith('-')) {
+                ip = args[i];
+            } else {
+                err << "Unknown or duplicate argument: " << args[i] << '\n';
+                return 2;
+            }
+        }
+        const QString vErr = validateActiveResponseBan(ip, ttlSeconds, allowlist);
+        if (!vErr.isEmpty()) {
+            err << vErr << '\n';
+            return 2;
+        }
+        const QString canonIp = canonicalizeIpOrCidr(ip);
+        if (auditOnly) {
+            out << "[AUDIT-ONLY] Would ban " << canonIp << " ttl=" << ttlSeconds << "s\n";
+            return 0;
+        }
+#ifdef Q_OS_LINUX
+        QString cErr;
+        const QString script = compileNftActiveResponse({{canonIp, ttlSeconds}}, allowlist, &cErr);
+        if (!cErr.isEmpty() || script.isEmpty()) {
+            err << cErr << '\n';
+            return 2;
+        }
+        const int rc = applyNftScript(script, err);
+        if (rc == 0)
+            out << "Applied Active Response ban for " << canonIp << " (" << ttlSeconds << "s)\n";
+        return rc;
+#elif defined(Q_OS_WIN)
+        QJsonArray winRules{
+            QJsonObject{{"name", "Sentinel Active Response in " + canonIp},
+                        {"direction", "input"},
+                        {"protocol", "any"},
+                        {"source", canonIp},
+                        {"destination", "any"},
+                        {"port", 0},
+                        {"action", "drop"},
+                        {"enabled", true}},
+            QJsonObject{{"name", "Sentinel Active Response out " + canonIp},
+                        {"direction", "output"},
+                        {"protocol", "any"},
+                        {"source", "any"},
+                        {"destination", canonIp},
+                        {"port", 0},
+                        {"action", "drop"},
+                        {"enabled", true}},
+        };
+        return applyWindows(winRules);
+#else
+        err << "Unsupported platform\n";
+        return 2;
+#endif
+    }
+
+    if (args.size() == 2 && args[1] == "--flush-active-response") {
+#ifdef Q_OS_LINUX
+        const QString script =
+            "add table inet sentinel_active_response\ndelete table inet sentinel_active_response\n";
+        return applyNftScript(script, err);
+#else
+        return 0;
+#endif
+    }
+
+    if (args.size() != 3 || (args[1] != "--apply" && args[1] != "--check")) {
+        err << "Usage: siem-firewall-helper --apply|--check policy.json\n"
+            << "       siem-firewall-helper --ban-ip <ip> --ttl <seconds> [--allow <cidr>] [--audit-only]\n"
+            << "       siem-firewall-helper --flush-active-response\n";
         return 2;
     }
-    QFile f(args[2]);
+    const bool checkOnly = (args[1] == "--check");
+    const QString policyPath = args[2];
+    if (policyPath.isEmpty() || policyPath.contains(QChar('\0'))) {
+        err << "Invalid policy path\n";
+        return 2;
+    }
+    const QFileInfo fi(policyPath);
+    if (!fi.exists() || !fi.isFile() || fi.isSymLink()) {
+        err << "Policy path must be an existing regular file (symlinks/FIFOs rejected)\n";
+        return 2;
+    }
+    QFile f(policyPath);
     if (!f.open(QIODevice::ReadOnly) || f.size() > 2 * 1024 * 1024) {
         err << "Cannot read policy (max 2 MiB)\n";
         return 2;
@@ -134,38 +268,17 @@ int main(int argc, char **argv) {
         err << error << '\n';
         return 2;
     }
+    if (checkOnly) {
+        out << "Policy validated\n";
+        return 0;
+    }
 #ifdef Q_OS_WIN
     return applyWindows(configuration["rules"].toArray());
 #elif defined(Q_OS_LINUX)
-    QString nft = QFile::exists("/usr/sbin/nft") ? "/usr/sbin/nft" : "/usr/bin/nft";
-    auto run = [&](bool check) {
-        QProcess p;
-        auto env = QProcessEnvironment::systemEnvironment();
-        env.remove("LD_PRELOAD");
-        env.remove("LD_LIBRARY_PATH");
-        p.setProcessEnvironment(env);
-        p.start(nft, check ? QStringList{"--check", "-f", "-"} : QStringList{"-f", "-"});
-        if (!p.waitForStarted(5000)) {
-            err << p.errorString();
-            return false;
-        }
-        p.write(script.toUtf8());
-        p.closeWriteChannel();
-        if (!p.waitForFinished(15000)) {
-            p.kill();
-            p.waitForFinished();
-            err << "nft timed out\n";
-            return false;
-        }
-        err << p.readAllStandardError();
-        return p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
-    };
-    if (!run(true))
-        return 3;
-    if (!run(false))
-        return 4;
-    QTextStream(stdout) << "Applied to inet sentinel_siem\n";
-    return 0;
+    const int rc = applyNftScript(script, err);
+    if (rc == 0)
+        out << "Applied to inet sentinel_siem\n";
+    return rc;
 #else
     err << "Unsupported platform\n";
     return 2;

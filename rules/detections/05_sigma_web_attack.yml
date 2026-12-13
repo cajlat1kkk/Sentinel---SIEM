@@ -1,0 +1,10 @@
+id: sentinel-web-sqli-or-traversal
+title: Веб-атака (SQLi / Path Traversal / XSS) в журнале HTTP
+level: high
+tags:
+  - attack.initial_access
+  - attack.t1190
+detection:
+  selection:
+    threat.hint: web_attack
+  condition: selection

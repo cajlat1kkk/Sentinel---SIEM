@@ -78,7 +78,7 @@ PolicyController::~PolicyController() {
     }
     try {
         const auto pending = state()["pending"].toObject();
-        if (!pending.isEmpty() && config_["manage_firewall"].toBool())
+        if (!pending.isEmpty() && parseAgentCapabilities(config_).firewall)
             rollback(config_, pending["token"].toString());
     } catch (const std::exception &e) {
         qWarning("Shutdown rollback: %s", e.what());
@@ -99,7 +99,7 @@ QJsonObject PolicyController::health() const {
                              : s["error"].toString().isEmpty() ? "confirmed"
                                                                : "error"},
             {"policy_error", s["error"].toString()},
-            {"manage_firewall", config_["manage_firewall"].toBool(false)}};
+            {"manage_firewall", parseAgentCapabilities(config_).firewall}};
 }
 bool PolicyController::applyBlocking(const QJsonObject &policy, const QString &directory, QString *error) {
     const auto file = directory + "/restore-policy.json";
@@ -135,12 +135,13 @@ void PolicyController::rollback(const QJsonObject &config, const QString &token)
 }
 void PolicyController::recover() {
     auto s = state();
+    const bool fwEnabled = parseAgentCapabilities(config_).firewall;
     if (!s["pending"].toObject().isEmpty()) {
-        require(config_["manage_firewall"].toBool(),
-                "Pending firewall operation exists: restore with manage_firewall enabled");
+        require(fwEnabled,
+                "Pending firewall operation exists: restore with manage_firewall / capabilities.firewall enabled");
         rollback(config_, s["pending"].toObject()["token"].toString());
         require(state()["pending"].toObject().isEmpty(), "Firewall rollback failed");
-    } else if (config_["manage_firewall"].toBool() &&
+    } else if (fwEnabled &&
                s["active"].toObject()["policy"].toObject()["firewall"].toObject().contains(nativeBackend())) {
         QString error;
         const bool ok = applyBlocking(activePolicy(), directory_, &error);
@@ -176,7 +177,7 @@ void PolicyController::accept(const QJsonObject &desired, const QString &confirm
     auto error = validateEndpointPolicy(policy);
     require(error.isEmpty(), error);
     const bool firewallChanged = nativePolicy(policy) != nativePolicy(activePolicy());
-    if (firewallChanged && !config_["manage_firewall"].toBool(false)) {
+    if (firewallChanged && !parseAgentCapabilities(config_).firewall) {
         s["error"] = "Remote firewall management is disabled in local agent configuration";
         s["failed_token"] = token;
         save(s);
@@ -219,7 +220,7 @@ void PolicyController::apply(const QJsonObject &desired) {
     emit changed();
 }
 int PolicyController::watchdog(const QJsonObject &config, const QString &token) {
-    require(config["manage_firewall"].toBool(false), "Firewall management disabled");
+    require(parseAgentCapabilities(config).firewall, "Firewall management disabled");
     for (int n = 0; n < 120; ++n) {
         const auto pending = readState(config)["pending"].toObject();
         if (pending.isEmpty() || pending["token"].toString() != token)

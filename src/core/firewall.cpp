@@ -11,13 +11,40 @@ QString unexpected(const QJsonObject &object, const QSet<QString> &allowed) {
             return "Неизвестный параметр: " + it.key();
     return {};
 }
+bool hasControlChars(const QString &s) {
+    for (const QChar ch : s) {
+        if (ch.unicode() < 0x20 || ch.unicode() == 0x7f)
+            return true;
+    }
+    return false;
+}
+QHostAddress normalizeHostAddress(const QHostAddress &raw) {
+    if (raw.isNull())
+        return raw;
+    bool ok4 = false;
+    const quint32 ipv4 = raw.toIPv4Address(&ok4);
+    if (ok4)
+        return QHostAddress(ipv4);
+    return raw;
+}
 bool address(const QString &s) {
     if (s == "any")
         return true;
+    if (s.isEmpty() || s.size() > 64)
+        return false;
     static const QRegularExpression literal("^[0-9a-fA-F:.]+(/[0-9]{1,3})?$");
     if (!literal.match(s).hasMatch())
         return false;
-    return s.contains('/') ? QHostAddress::parseSubnet(s).second >= 0 : !QHostAddress(s).isNull();
+    if (s.contains('/')) {
+        const auto sub = QHostAddress::parseSubnet(s);
+        if (sub.first.isNull() || sub.second < 0)
+            return false;
+        const int maxPrefix = sub.first.protocol() == QAbstractSocket::IPv4Protocol ? 32 : 128;
+        return sub.second <= maxPrefix;
+    }
+    const QHostAddress addr(s);
+    return !addr.isNull() && (addr.protocol() == QAbstractSocket::IPv4Protocol ||
+                              addr.protocol() == QAbstractSocket::IPv6Protocol);
 }
 bool integer(const QJsonValue &v, int min, int max) {
     return v.isDouble() && std::isfinite(v.toDouble()) && v.toDouble() >= min && v.toDouble() <= max &&
@@ -81,8 +108,8 @@ QString validateNat(const QJsonObject &r) {
     if (!unknown.isEmpty())
         return unknown;
     if (!r["name"].isString() || r["name"].toString().trimmed().isEmpty() ||
-        r["name"].toString().size() > 100)
-        return "NAT: укажите имя (до 100 символов)";
+        r["name"].toString().size() > 100 || hasControlChars(r["name"].toString()))
+        return "NAT: укажите имя без управляющих символов (до 100 символов)";
     if (!QStringList{"dnat", "snat", "masquerade"}.contains(r["type"].toString()))
         return "NAT: неизвестный тип";
     if (!r["enabled"].isBool() || !iface(r["interface"].toString()))
@@ -125,8 +152,10 @@ QString nftMatch(const QJsonObject &r) {
             match += QString("%1 \"%2\" ").arg(entry.second, r[entry.first].toString());
     for (const auto &entry : {qMakePair("source", "saddr"), qMakePair("destination", "daddr")}) {
         const auto a = r[entry.first].toString();
-        if (a != "any")
-            match += QString("%1 %2 %3 ").arg(a.contains(':') ? "ip6" : "ip", entry.second, a);
+        if (a != "any") {
+            const QString canon = canonicalizeIpOrCidr(a);
+            match += QString("%1 %2 %3 ").arg(canon.contains(':') ? "ip6" : "ip", entry.second, canon);
+        }
     }
     const auto protocol = r["protocol"].toString();
     if (protocol == "icmp")
@@ -231,8 +260,8 @@ QString validateFirewallRule(const QJsonObject &r) {
     if (!unknown.isEmpty())
         return unknown;
     if (!r["name"].isString() || r["name"].toString().trimmed().isEmpty() ||
-        r["name"].toString().size() > 100)
-        return "Укажите имя правила (до 100 символов)";
+        r["name"].toString().size() > 100 || hasControlChars(r["name"].toString()))
+        return "Укажите имя правила без управляющих символов (до 100 символов)";
     if (!QStringList{"input", "output", "forward"}.contains(r["direction"].toString()))
         return "Некорректное направление";
     if (!QStringList{"tcp", "udp", "icmp", "any"}.contains(r["protocol"].toString()))
@@ -265,8 +294,9 @@ QString validateFirewallRule(const QJsonObject &r) {
         return "Ограничение: целое число 0–1000000 пакетов/с";
     if (r["rate_limit"].toInt() && r["action"] != "accept")
         return "Ограничение скорости применяется только к accept (превышение блокируется)";
-    if (r.contains("comment") && (!r["comment"].isString() || r["comment"].toString().size() > 500))
-        return "Комментарий: до 500 символов";
+    if (r.contains("comment") && (!r["comment"].isString() || r["comment"].toString().size() > 500 ||
+                                  hasControlChars(r["comment"].toString())))
+        return "Комментарий: до 500 символов без управляющих символов";
     return {};
 }
 QString validateFirewallPolicy(const QJsonObject &p) {
@@ -467,5 +497,154 @@ QString compileNft(const QJsonArray &rules, QString *error) {
 }
 QString firewallSummary(const QJsonArray &rules) {
     return compileNft(rules);
+}
+
+bool isValidIpOrCidr(const QString &value, bool allowCidr) {
+    if (value.isEmpty() || value == QLatin1String("any") || hasControlChars(value))
+        return false;
+    if (!allowCidr && value.contains('/'))
+        return false;
+    if (!address(value))
+        return false;
+    const QHostAddress hostPart = normalizeHostAddress(
+        value.contains('/') ? QHostAddress::parseSubnet(value).first : QHostAddress(value));
+    if (hostPart.isNull())
+        return false;
+    if (!value.contains('/')) {
+        if (hostPart == QHostAddress(QHostAddress::AnyIPv4) ||
+            hostPart == QHostAddress(QHostAddress::AnyIPv6) ||
+            hostPart == QHostAddress(QHostAddress::Broadcast) || hostPart.isMulticast())
+            return false;
+    }
+    return true;
+}
+
+QString canonicalizeIpOrCidr(const QString &value) {
+    if (value == QLatin1String("any"))
+        return value;
+    if (!address(value))
+        return {};
+    if (value.contains('/')) {
+        const auto sub = QHostAddress::parseSubnet(value);
+        if (sub.first.isNull() || sub.second < 0)
+            return {};
+        const QHostAddress norm = normalizeHostAddress(sub.first);
+        return QString("%1/%2").arg(norm.toString()).arg(sub.second);
+    }
+    return normalizeHostAddress(QHostAddress(value)).toString();
+}
+
+bool isProtectedIp(const QString &candidateIp, const QStringList &allowlistIpOrCidrs) {
+    if (!isValidIpOrCidr(candidateIp, false))
+        return true;
+    const QHostAddress addr = normalizeHostAddress(QHostAddress(candidateIp));
+    if (addr.isNull() || addr.isLoopback() || addr.isLinkLocal() || addr.isMulticast() ||
+        addr.isBroadcast() || addr == QHostAddress(QHostAddress::AnyIPv4) ||
+        addr == QHostAddress(QHostAddress::AnyIPv6))
+        return true;
+
+    static const QStringList kAlwaysProtectedCidrs{
+        QStringLiteral("127.0.0.0/8"),
+        QStringLiteral("::1/128"),
+        QStringLiteral("169.254.0.0/16"),
+        QStringLiteral("fe80::/10"),
+    };
+    auto matchesEntry = [&](const QString &rawEntry) {
+        const QString entry = rawEntry.trimmed();
+        if (entry.isEmpty() || !isValidIpOrCidr(entry, true))
+            return false;
+        if (entry.contains('/')) {
+            const auto sub = QHostAddress::parseSubnet(entry);
+            const QHostAddress subNet = normalizeHostAddress(sub.first);
+            if (subNet.isNull() || subNet.protocol() != addr.protocol())
+                return false;
+            return addr.isInSubnet(subNet, sub.second);
+        }
+        const QHostAddress single = normalizeHostAddress(QHostAddress(entry));
+        return !single.isNull() && single == addr;
+    };
+    for (const auto &sys : kAlwaysProtectedCidrs)
+        if (matchesEntry(sys))
+            return true;
+    for (const auto &custom : allowlistIpOrCidrs)
+        if (matchesEntry(custom))
+            return true;
+    return false;
+}
+
+QString validateActiveResponseBan(const QString &ip, int ttlSeconds, const QStringList &allowlistIpOrCidrs) {
+    if (!isValidIpOrCidr(ip, false))
+        return QStringLiteral("Invalid IP literal for Active Response ban");
+    if (ttlSeconds < 60 || ttlSeconds > 43200 * 60)
+        return QStringLiteral("TTL seconds must be between 60 and 2592000 (1m..30d)");
+    if (isProtectedIp(ip, allowlistIpOrCidrs))
+        return QStringLiteral("IP address is protected by anti-lockout allowlist");
+    return {};
+}
+
+QString compileNftActiveResponse(const QList<QPair<QString, int>> &bansWithTtlSeconds,
+                                 const QStringList &allowlistIpOrCidrs, QString *error) {
+    if (error)
+        error->clear();
+    QStringList cleanAllow4, cleanAllow6;
+    for (const auto &raw : allowlistIpOrCidrs) {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        if (!isValidIpOrCidr(trimmed, true)) {
+            if (error)
+                *error = QStringLiteral("Invalid allowlist entry: ") + trimmed;
+            return {};
+        }
+        const QString canon = canonicalizeIpOrCidr(trimmed);
+        if (canon.contains(':'))
+            cleanAllow6 << canon;
+        else
+            cleanAllow4 << canon;
+    }
+    QList<QPair<QString, int>> clean4, clean6;
+    for (const auto &item : bansWithTtlSeconds) {
+        const QString vErr = validateActiveResponseBan(item.first, item.second, allowlistIpOrCidrs);
+        if (!vErr.isEmpty()) {
+            if (error)
+                *error = vErr;
+            return {};
+        }
+        const QString canon = canonicalizeIpOrCidr(item.first);
+        if (canon.contains(':'))
+            clean6.append({canon, item.second});
+        else
+            clean4.append({canon, item.second});
+    }
+    cleanAllow4.removeDuplicates();
+    cleanAllow6.removeDuplicates();
+
+    QString out =
+        "add table inet sentinel_active_response\n"
+        "delete table inet sentinel_active_response\n"
+        "add table inet sentinel_active_response\n"
+        "add set inet sentinel_active_response ban4 { type ipv4_addr; flags timeout; }\n"
+        "add set inet sentinel_active_response ban6 { type ipv6_addr; flags timeout; }\n";
+    for (const auto &b : clean4)
+        out += QString("add element inet sentinel_active_response ban4 { %1 timeout %2s }\n").arg(b.first).arg(b.second);
+    for (const auto &b : clean6)
+        out += QString("add element inet sentinel_active_response ban6 { %1 timeout %2s }\n").arg(b.first).arg(b.second);
+
+    for (const auto &chain : {"input", "output"}) {
+        out += QString("add chain inet sentinel_active_response %1 { type filter hook %1 priority 5; policy accept; }\n")
+                   .arg(chain);
+        const QString ifaceDir = QLatin1String(chain) == QLatin1String("input") ? QStringLiteral("iifname")
+                                                                                : QStringLiteral("oifname");
+        const QString addrDir = QLatin1String(chain) == QLatin1String("input") ? QStringLiteral("saddr")
+                                                                               : QStringLiteral("daddr");
+        out += QString("add rule inet sentinel_active_response %1 %2 \"lo\" accept\n").arg(chain, ifaceDir);
+        for (const auto &a4 : cleanAllow4)
+            out += QString("add rule inet sentinel_active_response %1 ip %2 %3 counter accept\n").arg(chain, addrDir, a4);
+        for (const auto &a6 : cleanAllow6)
+            out += QString("add rule inet sentinel_active_response %1 ip6 %2 %3 counter accept\n").arg(chain, addrDir, a6);
+        out += QString("add rule inet sentinel_active_response %1 ip %2 @ban4 counter drop\n").arg(chain, addrDir);
+        out += QString("add rule inet sentinel_active_response %1 ip6 %2 @ban6 counter drop\n").arg(chain, addrDir);
+    }
+    return out;
 }
 } // namespace siem

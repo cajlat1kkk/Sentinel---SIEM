@@ -36,11 +36,11 @@ def _query_sqlite(db_path: Path, cutoff_iso: str, now_iso: str) -> dict:
         ).fetchall()
         inc_status = conn.execute("SELECT status, COUNT(*) FROM incidents GROUP BY status").fetchall()
         inc_sev = conn.execute(
-            "SELECT severity, COUNT(*) FROM incidents WHERE status IN ('open','investigating') GROUP BY severity"
+            "SELECT severity, COUNT(*) FROM incidents WHERE status IN ('open','investigating','New','In Progress') GROUP BY severity"
         ).fetchall()
         sla_overdue = int(
             conn.execute(
-                "SELECT COUNT(*) FROM incidents WHERE status IN ('open','investigating') AND sla_due != '' AND sla_due < ?",
+                "SELECT COUNT(*) FROM incidents WHERE status IN ('open','investigating','New','In Progress') AND sla_due != '' AND sla_due < ?",
                 (now_iso,),
             ).fetchone()[0]
         )
@@ -82,8 +82,8 @@ def _query_postgres(config_path: Path, cutoff_iso: str, now_iso: str) -> dict:
       'events_by_severity', COALESCE((SELECT json_agg(row_to_json(t)) FROM (SELECT severity, COUNT(*)::int AS count FROM events WHERE time >= :'cutoff' GROUP BY severity ORDER BY count DESC) t), '[]'::json),
       'top_hosts', COALESCE((SELECT json_agg(row_to_json(t)) FROM (SELECT host, COUNT(*)::int AS count FROM events WHERE time >= :'cutoff' GROUP BY host ORDER BY count DESC LIMIT 10) t), '[]'::json),
       'incidents_by_status', COALESCE((SELECT json_agg(row_to_json(t)) FROM (SELECT status, COUNT(*)::int AS count FROM incidents GROUP BY status) t), '[]'::json),
-      'open_incidents_by_severity', COALESCE((SELECT json_agg(row_to_json(t)) FROM (SELECT severity, COUNT(*)::int AS count FROM incidents WHERE status IN ('open','investigating') GROUP BY severity) t), '[]'::json),
-      'sla_overdue_open', (SELECT COUNT(*)::int FROM incidents WHERE status IN ('open','investigating') AND sla_due != '' AND sla_due < :'now_iso'),
+      'open_incidents_by_severity', COALESCE((SELECT json_agg(row_to_json(t)) FROM (SELECT severity, COUNT(*)::int AS count FROM incidents WHERE status IN ('open','investigating','New','In Progress') GROUP BY severity) t), '[]'::json),
+      'sla_overdue_open', (SELECT COUNT(*)::int FROM incidents WHERE status IN ('open','investigating','New','In Progress') AND sla_due != '' AND sla_due < :'now_iso'),
       'devices_active', COALESCE((SELECT COUNT(*)::int FROM fleet_devices WHERE revoked = 0), 0),
       'devices_isolated', COALESCE((SELECT COUNT(*)::int FROM endpoint_isolation WHERE isolated = 1), 0),
       'blocked_ips', COALESCE((SELECT COUNT(*)::int FROM blocked_ips), 0)

@@ -25,6 +25,7 @@ class Repository final {
         discoveryConfig_ = config;
     }
     void observeHost(const QString &ip, const QString &mac, const QString &seenBy);
+    void protectServerAddress(const QString &ipOrCidr, const QString &label = QStringLiteral("SIEM Server"));
 
   private:
     Store &store_;
@@ -34,6 +35,14 @@ class Repository final {
     void audit(const QString &identity, const QString &action, const QJsonObject &detail);
     QJsonObject dispatchAuthorized(const QString &identity, const QString &role, const QString &name,
                                    const QString &method, const QJsonObject &params);
+    bool dispatchEventsDomain(const QString &identity, const QString &method, const QJsonObject &params,
+                              int limit, int offset, QJsonObject &out);
+    bool dispatchIncidentsDomain(const QString &identity, const QString &name, const QString &method,
+                                 const QJsonObject &params, int limit, int offset, QJsonObject &out);
+    bool dispatchAgentsDomain(const QString &identity, const QString &method, const QJsonObject &params,
+                              int limit, int offset, QJsonObject &out);
+    bool dispatchPoliciesDomain(const QString &identity, const QString &name, const QString &method,
+                                const QJsonObject &params, int limit, int offset, QJsonObject &out);
     QJsonObject enroll(const QString &identity, const QJsonObject &params);
     QJsonObject poll(const QString &identity, const QJsonObject &params);
     QJsonObject renew(const QString &identity);

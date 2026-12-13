@@ -107,6 +107,39 @@ class UiTests : public QObject {
         page.show();
         QVERIFY(page.findChild<QComboBox *>("ngfwBackend")->palette().color(QPalette::Text).lightness() > 180);
     }
+    void activeResponseUiModeAllowlistAndUnblock() {
+        QTemporaryDir dir;
+        Store store(dir.filePath("ar_ui.sqlite"));
+        NgfwPage page(store, true);
+        page.resize(1200, 760);
+        page.show();
+
+        auto *modeCombo = page.findChild<QComboBox *>("arModeCombo");
+        auto *blocksTable = page.findChild<QTableWidget *>("arBlocksTable");
+        auto *allowTable = page.findChild<QTableWidget *>("arAllowlistTable");
+        auto *unblockBtn = page.findChild<QPushButton *>("arUnblockBtn");
+        QVERIFY(modeCombo && blocksTable && allowTable && unblockBtn);
+
+        // Default mode is Audit-only; system allowlist rows are populated
+        QCOMPARE(modeCombo->currentData().toString(), QString("audit"));
+        QVERIFY(allowTable->rowCount() >= 4);
+
+        // Toggle Audit -> Enforce through UI combo
+        modeCombo->setCurrentIndex(modeCombo->findData("enforce"));
+        QCOMPARE(store.activeResponseMode(), QString("enforce"));
+
+        // Add custom management subnet to allowlist and verify protected IP cannot be blocked
+        store.addAllowlistEntry("10.255.0.0/24", "SOC Mgmt", false, "ui-test");
+        QVERIFY_EXCEPTION_THROWN(store.triggerIpBlock("10.255.0.10", 30, "test", 0, "ui-test", false),
+                                 std::runtime_error);
+
+        // Trigger active block on external attacker IP -> appears in UI table -> unblock button removes it
+        store.triggerIpBlock("198.51.100.99", 30, "Bruteforce", 0, "ui-test", false);
+        QCOMPARE(blocksTable->rowCount(), 1);
+        blocksTable->selectRow(0);
+        unblockBtn->click();
+        QCOMPARE(blocksTable->rowCount(), 0);
+    }
 };
 QTEST_MAIN(UiTests)
 #include "ui_tests.moc"

@@ -26,7 +26,7 @@
 
 namespace siem::fleet {
 Agent::Agent(const QJsonObject &c, const QString &path, QObject *parent)
-    : QObject(parent), config_(c),
+    : QObject(parent), config_(c), capabilities_(parseAgentCapabilities(c)),
       queue_(QDir(c["state_dir"].toString()).filePath("spool.sqlite"), c["queue_max_events"].toInt(100000),
              qint64(c["queue_max_mib"].toInt(256)) * 1024 * 1024),
       client_(c["server"].toObject(), this), policy_(c, path, this), scanner_(this) {
@@ -56,6 +56,8 @@ Agent::Agent(const QJsonObject &c, const QString &path, QObject *parent)
     connect(&poll_, &QTimer::timeout, this, &Agent::synchronize);
     connect(&sources_, &QTimer::timeout, this, &Agent::sourceTick);
     connect(&schedule_, &QTimer::timeout, this, [this] {
+        if (!capabilities_.antivirus)
+            return;
         const auto av = policy_.activePolicy()["antivirus"].toObject();
         const auto last =
             QDateTime::fromString(queue_.state("last_scan")["time"].toString(), Qt::ISODateWithMs);
@@ -122,7 +124,8 @@ Agent::Agent(const QJsonObject &c, const QString &path, QObject *parent)
         scanSummary_["scanned"] = scanSummary_["scanned"].toInt() + result.scanned;
         scanSummary_["findings"] = scanSummary_["findings"].toInt() + int(result.findings.size());
         scanSummary_["errors"] = scanSummary_["errors"].toInt() + int(result.errors.size());
-        scanSummary_["clam_used"] = result.clamUsed;
+        scanSummary_["clam_used"] = scanSummary_["clam_used"].toBool() || result.clamUsed;
+        scanSummary_["engine"] = result.engineUsed;
         for (const auto &finding : result.findings) {
             Event event;
             event.source = "Antivirus";
@@ -195,7 +198,11 @@ QJsonObject Agent::health() const {
     h["source_error"] = sourceError_;
     h["scan_running"] = scanner_.busy();
     h["last_scan"] = queue_.state("last_scan");
-    h["clamav_installed"] = !QStandardPaths::findExecutable("clamscan").isEmpty();
+    h["clamav_installed"] = !QStandardPaths::findExecutable("clamdscan").isEmpty() ||
+                            !QStandardPaths::findExecutable("clamscan").isEmpty();
+    h["clamd_installed"] = !QStandardPaths::findExecutable("clamdscan").isEmpty();
+    h["capabilities"] = capabilities_.toJson();
+    h["active_modules"] = capabilities_.activeModules();
     h["disk_free_bytes"] = double(QStorageInfo(config_["state_dir"].toString()).bytesAvailable());
     if (hasTimeOffset_)
         h["time_offset_ms"] = double(timeOffsetMs_);
@@ -386,7 +393,10 @@ void Agent::synchronize() {
                 QString::fromUtf8(readFile(config_["enrollment_token_file"].toString(), 4096)).trimmed();
             client_.call(
                 "agent.enroll",
-                {{"token", token}, {"hostname", QHostInfo::localHostName()}, {"platform", nativeBackend()}},
+                {{"token", token},
+                 {"hostname", QHostInfo::localHostName()},
+                 {"platform", nativeBackend()},
+                 {"capabilities", capabilities_.activeModules()}},
                 [this](const QJsonObject &r, const QString &error) {
                     if (error.isEmpty() && r["enrolled"].toBool()) {
                         enrolled_ = true;
@@ -469,7 +479,12 @@ void Agent::synchronize() {
                                      if (done.contains(id)) {
                                          commandResult(id, done[id].toObject());
                                      } else if (kind == "scan" && !scanner_.busy() && scanPaths_.isEmpty()) {
-                                         scan(id);
+                                         if (!capabilities_.antivirus) {
+                                             commandResult(id, {{"ok", false},
+                                                                {"error", "Antivirus capability is disabled on this agent"}});
+                                         } else {
+                                             scan(id, payload);
+                                         }
                                      } else if (kind == "triage") {
                                          collectTriage(id);
                                      } else if (kind == "isolate") {
@@ -589,7 +604,7 @@ void Agent::sourceTick() {
         if (!jErr.isEmpty())
             sourceError_ = jErr;
     }
-    if (!config_["collect_system"].toBool(true))
+    if (!capabilities_.collector)
         return;
 #ifdef Q_OS_WIN
     windowsEvents();
@@ -725,32 +740,57 @@ void Agent::commandResult(const QString &id, const QJsonObject &value) {
     state["outbox"] = outbox;
     queue_.setState("command_results", state);
 }
-void Agent::scan(const QString &command) {
-    if (scanner_.busy() || !scanPaths_.isEmpty())
-        return;
-    const auto av = policy_.activePolicy()["antivirus"].toObject();
-    if (!av["enabled"].toBool()) {
-        commandResult(command, {{"ok", false}, {"error", "Antivirus disabled by policy"}});
+void Agent::scan(const QString &command, const QJsonObject &payload) {
+    if (!capabilities_.antivirus) {
+        if (!command.isEmpty())
+            commandResult(command, {{"ok", false}, {"error", "Antivirus capability is disabled on this agent"}});
         return;
     }
+    if (scanner_.busy() || !scanPaths_.isEmpty())
+        return;
+    const QString requestedPath = payload.value("path").toString().trimmed();
+    const qint64 incidentId = payload.value("incident_id").toInteger(0);
     const auto allowed = config_["scan_roots"].toArray();
-    for (auto v : av["paths"].toArray()) {
-        const auto path = QFileInfo(v.toString()).canonicalFilePath();
-        bool permitted = false;
-        if (!path.isEmpty())
-            for (auto root : allowed) {
-                const auto base = QFileInfo(root.toString()).canonicalFilePath();
-                if (!base.isEmpty() &&
-                    (path == base || path.startsWith(base.endsWith('/') ? base : base + '/')))
-                    permitted = true;
-            }
-        if (!permitted) {
-            scanPaths_.clear();
-            commandResult(command, {{"ok", false},
-                                    {"error", "Scan path missing or outside locally approved scan_roots"}});
+    auto isPathPermitted = [&](const QString &canonical) {
+        if (canonical.isEmpty())
+            return false;
+        for (auto root : allowed) {
+            const auto base = QFileInfo(root.toString()).canonicalFilePath();
+            if (!base.isEmpty() &&
+                (canonical == base || canonical.startsWith(base.endsWith('/') ? base : base + '/')))
+                return true;
+        }
+        return false;
+    };
+
+    if (!requestedPath.isEmpty()) {
+        const QString canonical = QFileInfo(requestedPath).canonicalFilePath();
+        if (!isPathPermitted(canonical)) {
+            QJsonObject errRes{{"ok", false},
+                               {"path", requestedPath},
+                               {"error", "Scan path missing or outside locally approved scan_roots"}};
+            if (incidentId > 0)
+                errRes.insert("incident_id", incidentId);
+            commandResult(command, errRes);
             return;
         }
-        scanPaths_ << path;
+        scanPaths_ << canonical;
+    } else {
+        const auto av = policy_.activePolicy()["antivirus"].toObject();
+        if (!av["enabled"].toBool()) {
+            commandResult(command, {{"ok", false}, {"error", "Antivirus disabled by policy"}});
+            return;
+        }
+        for (auto v : av["paths"].toArray()) {
+            const auto path = QFileInfo(v.toString()).canonicalFilePath();
+            if (!isPathPermitted(path)) {
+                scanPaths_.clear();
+                commandResult(command, {{"ok", false},
+                                        {"error", "Scan path missing or outside locally approved scan_roots"}});
+                return;
+            }
+            scanPaths_ << path;
+        }
     }
     if (scanPaths_.isEmpty()) {
         commandResult(command, {{"ok", false}, {"error", "No scan paths configured"}});
@@ -758,12 +798,16 @@ void Agent::scan(const QString &command) {
     }
     scanCommand_ = command;
     scanSummary_ = {{"scanned", 0}, {"findings", 0}, {"errors", 0}};
+    if (!requestedPath.isEmpty())
+        scanSummary_.insert("path", requestedPath);
+    if (incidentId > 0)
+        scanSummary_.insert("incident_id", incidentId);
     scanNext();
 }
 void Agent::scanNext() {
     if (scanPaths_.isEmpty()) {
         scanSummary_["time"] = now();
-        scanSummary_["ok"] = scanSummary_["errors"].toInt() == 0 && scanSummary_["clam_used"].toBool();
+        scanSummary_["ok"] = scanSummary_["errors"].toInt() == 0;
         queue_.setState("last_scan", scanSummary_);
         commandResult(scanCommand_, scanSummary_);
         scanCommand_.clear();
@@ -772,7 +816,8 @@ void Agent::scanNext() {
     QStringList exclusions;
     for (auto v : policy_.activePolicy()["antivirus"].toObject()["exclusions"].toArray())
         exclusions << v.toString();
-    scanner_.start(scanPaths_.takeFirst(), {}, true, exclusions);
+    scanner_.startWithEngine(scanPaths_.takeFirst(), {}, Scanner::parseEngine(capabilities_.antivirusEngine),
+                             exclusions);
 }
 
 void Agent::collectTriage(const QString &commandId) {
@@ -838,7 +883,7 @@ void Agent::collectTriage(const QString &commandId) {
 void Agent::setIsolated(const QString &commandId, bool isolated, const QString &reason) {
     queue_.setState("isolation",
                     {{"isolated", isolated}, {"reason", reason}, {"updated", now()}});
-    if (isolated && config_["manage_firewall"].toBool(false)) {
+    if (isolated && capabilities_.firewall) {
         QJsonObject lockPolicy = policy_.activePolicy();
         QJsonObject fw = lockPolicy.value("firewall").toObject();
         QJsonObject defs = fw.value("defaults").toObject();
@@ -865,7 +910,7 @@ void Agent::setIsolated(const QString &commandId, bool isolated, const QString &
         policy_.accept(
             {{"group", "isolation"}, {"revision", 999999}, {"token", "isolation"}, {"policy", lockPolicy}},
             {});
-    } else if (!isolated && config_["manage_firewall"].toBool(false)) {
+    } else if (!isolated && capabilities_.firewall) {
         policy_.accept(
             {{"group", "default"}, {"revision", 0}, {"token", ""}, {"policy", policy_.activePolicy()}},
             {});

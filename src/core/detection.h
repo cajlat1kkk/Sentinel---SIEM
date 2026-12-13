@@ -8,6 +8,15 @@
 namespace siem {
 struct Event;
 
+struct ActiveResponseSpec {
+    QString action; // "", "block_ip", "scan_path"
+    QString targetField;
+    int ttlMinutes = 30;
+    bool isActive() const {
+        return !action.isEmpty();
+    }
+};
+
 struct DetectionRule {
     QString id;
     QString title;
@@ -22,6 +31,7 @@ struct DetectionRule {
     bool hasOutsideHours = false;
     int outsideStart = 8;
     int outsideEnd = 20;
+    ActiveResponseSpec response;
     QJsonObject rawBody;
 
     struct ConditionNode;
@@ -61,6 +71,7 @@ struct SequenceRule {
     int windowSeconds = 600;
     QStringList groupBy;
     QList<DetectionRule> stages;
+    ActiveResponseSpec response;
     QJsonObject rawBody;
 
     static SequenceRule compile(const QJsonObject &json, QString *error = nullptr);

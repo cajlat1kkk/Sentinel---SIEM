@@ -1,0 +1,101 @@
+{
+  "rules": [
+    {
+      "id": "sentinel-log-cleared",
+      "title": "Очистка журнала событий безопасности",
+      "level": "critical",
+      "tags": ["attack.defense_evasion", "attack.t1070.001"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {"EventID": ["1102", "104"]},
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-win-service-install",
+      "title": "Установка новой службы Windows (7045/4697)",
+      "level": "medium",
+      "tags": ["attack.persistence", "attack.t1543.003"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {"EventID": ["7045", "4697"]},
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-win-scheduled-task",
+      "title": "Создание задачи планировщика Windows (4698)",
+      "level": "medium",
+      "tags": ["attack.persistence", "attack.t1053.005"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {"EventID": "4698"},
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-encoded-powershell",
+      "title": "Запуск закодированного PowerShell",
+      "level": "high",
+      "tags": ["attack.execution", "attack.t1059.001"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {
+          "CommandLine|re": "(?i)(^|\\s)-(enc|encodedcommand)\\s|FromBase64String"
+        },
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-powershell-suspicious",
+      "title": "Подозрительный скрипт PowerShell (4104)",
+      "level": "critical",
+      "tags": ["attack.execution", "attack.t1059.001"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {
+          "EventID": "4104",
+          "ScriptBlockText|re": "(?i)(Invoke-Mimikatz|sekurlsa|DownloadString|IEX\\s*\\()"
+        },
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-sysmon-lsass-access",
+      "title": "Подозрительный доступ к памяти LSASS (Sysmon 10)",
+      "level": "critical",
+      "tags": ["attack.credential_access", "attack.t1003.001"],
+      "logsource": {"product": "windows", "service": "sysmon"},
+      "detection": {
+        "selection": {
+          "EventID": "10",
+          "TargetImage|endswith": "\\lsass.exe"
+        },
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-mimikatz-cmdline",
+      "title": "Признаки запуска Mimikatz в командной строке",
+      "level": "critical",
+      "tags": ["attack.credential_access", "attack.t1003"],
+      "detection": {
+        "selection": {
+          "CommandLine|contains": ["mimikatz", "sekurlsa::", "lsadump::"]
+        },
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-win-firewall-change",
+      "title": "Изменение правил Windows Firewall",
+      "level": "medium",
+      "tags": ["attack.defense_evasion", "attack.t1562.004"],
+      "logsource": {"product": "windows"},
+      "detection": {
+        "selection": {"EventID": ["4946", "4947", "4950"]},
+        "condition": "selection"
+      }
+    }
+  ]
+}

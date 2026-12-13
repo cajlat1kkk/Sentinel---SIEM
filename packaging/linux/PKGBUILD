@@ -5,14 +5,15 @@ pkgdesc='Native C++ SIEM console with PostgreSQL, antivirus and DPDK network ins
 arch=('x86_64')
 url='https://localhost/sentinel-siem'
 license=('custom')
-depends=('qt6-base' 'qt6-svg' 'postgresql-libs' 'dpdk' 'openssl' 'python')
-makedepends=('cmake' 'ninja' 'pkgconf' 'qt6-tools')
-optdepends=('clamav: full malware signature scanning' 'nftables: Linux firewall' 'polkit: firewall elevation' 'postgresql: local database server and backup/diagnostic client tools')
+depends=('qt6-base' 'qt6-svg' 'postgresql-libs' 'libpcap' 'openssl' 'python')
+makedepends=('cmake' 'ninja' 'pkgconf' 'qt6-tools' 'dpdk')
+optdepends=('dpdk: high-speed DPDK packet sensor' 'clamav: full malware signature scanning' 'nftables: Linux firewall' 'polkit: firewall elevation' 'postgresql: local database server and backup/diagnostic client tools')
 source=("sentinel-siem-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 build() {
   cmake -S "$srcdir/sentinel-siem-$pkgver" -B "$srcdir/build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DSENTINEL_ENABLE_DPDK=ON -DSENTINEL_ENABLE_VPP=ON -DSENTINEL_ENABLE_PCAP=ON
   cmake --build "$srcdir/build" -j "${SIEM_BUILD_JOBS:-4}"
 }
 check() {

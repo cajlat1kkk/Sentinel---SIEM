@@ -4069,6 +4069,10 @@ is operating normally</translation>
     <context>
         <name>Store</name>
         <message>
+            <source>В работе</source>
+            <translation>In Progress</translation>
+        </message>
+        <message>
             <source>Высокий</source>
             <translation>High</translation>
         </message>
@@ -4082,11 +4086,15 @@ is operating normally</translation>
         </message>
         <message>
             <source>Ложное срабатывание</source>
-            <translation>False positive</translation>
+            <translation>False Positive</translation>
         </message>
         <message>
             <source>Низкий</source>
             <translation>Low</translation>
+        </message>
+        <message>
+            <source>Новый</source>
+            <translation>New</translation>
         </message>
         <message>
             <source>Открыт</source>

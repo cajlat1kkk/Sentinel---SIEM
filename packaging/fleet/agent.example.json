@@ -8,6 +8,14 @@
   },
   "state_dir": "/var/lib/sentinel-agent",
   "enrollment_token_file": "/secure/enrollment.token",
+  "capabilities": {
+    "collector": true,
+    "firewall": false,
+    "antivirus": {
+      "enabled": true,
+      "engine": "auto"
+    }
+  },
   "manage_firewall": false,
   "collect_system": true,
   "syslog_port": 5514,

@@ -1,0 +1,77 @@
+{
+  "sequences": [
+    {
+      "id": "sentinel-seq-bruteforce-then-success",
+      "title": "Цепочка атаки: серия отказов входа с последующим успешным входом",
+      "level": "high",
+      "tags": ["attack.credential_access", "attack.t1110", "attack.t1078"],
+      "window_seconds": 600,
+      "group_by": ["host"],
+      "stages": [
+        {
+          "detection": {
+            "selection": {
+              "event.outcome": "failure",
+              "event.action": ["logon", "ssh_login", "user_auth", "kerberos.preauth_failed", "ntlm.auth"]
+            },
+            "condition": "selection"
+          }
+        },
+        {
+          "detection": {
+            "selection": {
+              "event.outcome": "success",
+              "event.action": ["logon", "ssh_login", "user_login"]
+            },
+            "condition": "selection"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sentinel-seq-login-then-privesc",
+      "title": "Цепочка атаки: вход в систему и повышение привилегий / установка службы",
+      "level": "high",
+      "tags": ["attack.privilege_escalation", "attack.t1078", "attack.t1548"],
+      "window_seconds": 600,
+      "group_by": ["host"],
+      "stages": [
+        {
+          "detection": {
+            "selection": {"event.outcome": "success", "event.action": ["logon", "ssh_login"]},
+            "condition": "selection"
+          }
+        },
+        {
+          "detection": {
+            "selection": {"event.action": ["sudo", "special_privileges", "service_install"]},
+            "condition": "selection"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sentinel-seq-web-exploit-then-shell",
+      "title": "Критическая цепочка: веб-атака и запуск командной оболочки",
+      "level": "critical",
+      "tags": ["attack.execution", "attack.t1190", "attack.t1059"],
+      "window_seconds": 300,
+      "group_by": ["host"],
+      "stages": [
+        {
+          "detection": {
+            "selection": {"threat.hint": "web_attack"},
+            "condition": "selection"
+          }
+        },
+        {
+          "detection": {
+            "selection_shell": {"process.name": ["sh", "bash", "dash", "powershell.exe", "cmd.exe"]},
+            "selection_tmp": {"process.executable|startswith": ["/tmp/", "/dev/shm/"]},
+            "condition": "selection_shell or selection_tmp"
+          }
+        }
+      ]
+    }
+  ]
+}

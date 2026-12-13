@@ -1,5 +1,4 @@
 #include "fleet/entrypoints.h"
-#include "fleet/agent.h"
 #include "fleet/common.h"
 #include "fleet/issuer.h"
 #include "fleet/metrics.h"
@@ -71,6 +70,8 @@ int runServerMain(int argc, char **argv) {
             const auto updatesError = updatesConfigurationError(updatesConfig);
             require(updatesError.isEmpty(), updatesError);
             const auto discoveryConfig = config["discovery"].toObject();
+            const auto activeResponseCfg = config["active_response"].toObject();
+            const QString listenAddr = config["listen"].toString("127.0.0.1");
             const int offlineMinutes = config["alerts"].toObject().value("device_offline_minutes").toInt(15);
             require(offlineMinutes >= 0 && offlineMinutes <= 10080, "Invalid alerts.device_offline_minutes");
             auto tls = tlsConfiguration(config);
@@ -82,6 +83,7 @@ int runServerMain(int argc, char **argv) {
             };
             updateCertMetric();
             const auto db = databaseConfig(config["database"].toObject());
+            bool activeResponseBootstrapped = false;
             auto ensureRepo = [&] {
                 if (!store) {
                     store = std::make_unique<Store>(db);
@@ -89,6 +91,19 @@ int runServerMain(int argc, char **argv) {
                     repository->setRenewalConfig(renewalConfig);
                     repository->setUpdatesConfig(updatesConfig);
                     repository->setDiscoveryConfig(discoveryConfig);
+                    if (!activeResponseBootstrapped) {
+                        repository->protectServerAddress(listenAddr, QStringLiteral("SIEM Server Listen IP"));
+                        for (const auto &v : activeResponseCfg.value("allowlist").toArray()) {
+                            if (v.isString())
+                                repository->protectServerAddress(v.toString(), QStringLiteral("Management Allowlist"));
+                        }
+                        if (activeResponseCfg.contains("mode")) {
+                            const QString cfgMode = activeResponseCfg.value("mode").toString().trimmed().toLower();
+                            if (cfgMode == "audit" || cfgMode == "enforce")
+                                store->setActiveResponseMode(cfgMode, QStringLiteral("server-config"));
+                        }
+                        activeResponseBootstrapped = true;
+                    }
                 }
             };
             Notifier notifier(notificationsConfig);
@@ -251,14 +266,15 @@ int runServerMain(int argc, char **argv) {
                 QTimer healthTimer;
                 QObject::connect(&healthTimer, &QTimer::timeout, &worker, [&, offlineMinutes] {
                     try {
+                        if (store)
+                            store->expireActiveBlocks();
                         if (repository && offlineMinutes > 0)
                             repository->checkDeviceHealth(offlineMinutes);
                     } catch (const std::exception &e) {
-                        qWarning("Device health check failed: %s", e.what());
+                        qWarning("Device health / block expiry check failed: %s", e.what());
                     }
                 });
-                if (offlineMinutes > 0)
-                    healthTimer.start(60000);
+                healthTimer.start(30000);
 
                 RpcServer server(tls, [&](const QString &identity, const QString &method,
                                           const QJsonObject &params, RpcServer::Reply reply) {
@@ -440,48 +456,6 @@ int runServerMain(int argc, char **argv) {
             databaseThread.wait();
         }
         return result;
-    });
-}
-
-int runAgentMain(int argc, char **argv) {
-    return runService(argc, argv, "SentinelAgent", [&] {
-        QCoreApplication app(argc, argv);
-        app.setApplicationName("siem-agent");
-        app.setApplicationVersion("0.4.0");
-        QCommandLineParser p;
-        p.addHelpOption();
-        p.addVersionOption();
-        p.addOption({"config", "Agent configuration JSON", "file"});
-        p.addOption({"service", "Run as Windows service"});
-        p.addOption({"check-config", "Validate configuration and TLS, then exit"});
-        p.addOption({"watchdog", "Internal firewall rollback watchdog", "policy-token"});
-        p.process(app);
-        try {
-            auto c = readObject(p.value("config"));
-            const auto dir = c["state_dir"].toString();
-            require(QDir::isAbsolutePath(dir) && QDir::cleanPath(dir) != QDir::rootPath(),
-                    "An absolute private state_dir is required");
-            require(QDir().mkpath(dir), "Cannot create agent state directory");
-            require(QFile::setPermissions(dir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner),
-                    "Cannot protect agent state directory");
-            tlsConfiguration(c["server"].toObject());
-            if (p.isSet("check-config")) {
-                QTextStream(stdout) << "Agent TLS configuration valid\n";
-                return 0;
-            }
-            if (p.isSet("watchdog"))
-                return PolicyController::watchdog(c, p.value("watchdog"));
-            QLockFile lock(dir + "/agent.lock");
-            require(lock.tryLock(0), "Another agent already uses this state directory");
-            Agent agent(c, QFileInfo(p.value("config")).absoluteFilePath());
-            installStopHandlers();
-            agent.start();
-            serviceReady();
-            return app.exec();
-        } catch (const std::exception &e) {
-            QTextStream(stderr) << e.what() << '\n';
-            return 1;
-        }
     });
 }
 

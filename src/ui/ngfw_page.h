@@ -28,12 +28,8 @@ class NgfwPage final : public QWidget {
     bool hasUnsavedChanges() const {
         return modified_;
     }
-    void setPolicyEditorOnly() {
-        demo_ = true;
-        apply_->hide();
-        rollback_->hide();
-        showStatus("Настройки для группы компьютеров. Политика отправится агентам после сохранения группы.");
-    }
+    void setPolicyEditorOnly();
+    void refreshActiveResponse();
   signals:
     void notification(const QString &text, bool error);
 
@@ -42,6 +38,11 @@ class NgfwPage final : public QWidget {
     bool demo_, loading_ = false, modified_ = false;
     QString backend_, loadedJson_;
     QJsonObject policy_, pending_;
+    QWidget *arBar_ = nullptr;
+    QTabWidget *tabs_ = nullptr;
+    QComboBox *arMode_ = nullptr;
+    QLabel *arModeHint_ = nullptr;
+    QTableWidget *arBlocks_ = nullptr, *arAllowlist_ = nullptr;
     QComboBox *backendBox_, *input_, *output_, *forward_, *inspectionMode_;
     QCheckBox *stateful_, *logDrops_, *sql_, *xss_, *traversal_, *fragments_;
     QPlainTextEdit *domains_;
@@ -50,6 +51,10 @@ class NgfwPage final : public QWidget {
     QPushButton *apply_, *save_, *rollback_;
     QProcess process_;
     std::unique_ptr<QTemporaryFile> temporary_;
+    void addActiveBlockDialog();
+    void unblockSelected();
+    void addAllowlistDialog();
+    void removeSelectedAllowlist();
     QString key(const QString &suffix, const QString &backend = {}) const;
     QJsonObject readProfile(const QString &backend) const;
     void loadProfile(const QString &backend);

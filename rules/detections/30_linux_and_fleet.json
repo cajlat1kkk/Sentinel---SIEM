@@ -1,0 +1,47 @@
+{
+  "rules": [
+    {
+      "id": "sentinel-linux-sudo-fail",
+      "title": "Неудачные попытки sudo",
+      "level": "medium",
+      "tags": ["attack.privilege_escalation", "attack.t1548.003"],
+      "logsource": {"product": "linux"},
+      "detection": {
+        "selection": {"event.provider": "sudo", "event.outcome": "failure"},
+        "condition": "selection"
+      },
+      "threshold": {"count": 3, "window_seconds": 300, "group_by": ["host", "user.name"]}
+    },
+    {
+      "id": "sentinel-agent-offline",
+      "title": "Потеряна связь с агентом",
+      "level": "medium",
+      "tags": ["attack.impact", "attack.t1489"],
+      "detection": {
+        "selection": {"category": "fleet.health", "event.action": "device.offline"},
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-discovery-new-host",
+      "title": "Обнаружен новый неуправляемый узел в сети",
+      "level": "medium",
+      "tags": ["attack.discovery", "attack.t1018"],
+      "detection": {
+        "selection": {"category": "fleet.discovery", "event.action": "discovery.new_host"},
+        "condition": "selection"
+      }
+    },
+    {
+      "id": "sentinel-postgres-bruteforce",
+      "title": "Подбор пароля PostgreSQL (неудачные попытки входа)",
+      "level": "high",
+      "tags": ["attack.credential_access", "attack.t1110"],
+      "detection": {
+        "selection": {"event.code": "postgres.auth_failed"},
+        "condition": "selection"
+      },
+      "threshold": {"count": 5, "window_seconds": 300, "group_by": ["host"]}
+    }
+  ]
+}

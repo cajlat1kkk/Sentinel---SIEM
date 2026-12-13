@@ -18,6 +18,7 @@ class Agent final : public QObject {
 
   private:
     QJsonObject config_;
+    AgentCapabilities capabilities_;
     Queue queue_;
     RpcClient client_;
     PolicyController policy_;
@@ -53,7 +54,7 @@ class Agent final : public QObject {
     void windowsEvents();
     bool enqueue(Event event);
     QJsonObject health() const;
-    void scan(const QString &command = {});
+    void scan(const QString &command = {}, const QJsonObject &payload = {});
     void scanNext();
     void collectTriage(const QString &commandId);
     void setIsolated(const QString &commandId, bool isolated, const QString &reason = {});

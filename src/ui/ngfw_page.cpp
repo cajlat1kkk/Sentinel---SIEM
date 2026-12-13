@@ -101,7 +101,24 @@ QJsonObject fresh(const QString &backend) {
 
 NgfwPage::NgfwPage(Store &store, bool demo, QWidget *parent) : QWidget(parent), store_(store), demo_(demo) {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(4, 12, 4, 0);
+    layout->setContentsMargins(4, 10, 4, 0);
+    layout->setSpacing(10);
+
+    // Focused Active Response control bar (Audit-only vs Enforce + Anti-Lockout summary)
+    arBar_ = new QWidget;
+    auto *arTop = new QHBoxLayout(arBar_);
+    arTop->setContentsMargins(0, 0, 0, 4);
+    arTop->addWidget(new QLabel(QCoreApplication::translate("NgfwPage", "Режим Active Response:")));
+    arMode_ = choices(
+        {{QCoreApplication::translate("NgfwPage", "Audit-only (Dry-run · без сброса трафика)"), "audit"},
+         {QCoreApplication::translate("NgfwPage", "Enforce (Активная блокировка с TTL)"), "enforce"}},
+        store_.activeResponseMode());
+    arMode_->setObjectName("arModeCombo");
+    arTop->addWidget(arMode_);
+    arModeHint_ = hint("");
+    arTop->addWidget(arModeHint_, 1);
+    layout->addWidget(arBar_);
+
     auto *bar = new QHBoxLayout;
     bar->addWidget(new QLabel(QCoreApplication::translate("NgfwPage", "Профиль защиты")));
     backendBox_ = choices({{QCoreApplication::translate("NgfwPage", "Linux · шлюз и компьютер"), "linux"},
@@ -118,8 +135,87 @@ NgfwPage::NgfwPage(Store &store, bool demo, QWidget *parent) : QWidget(parent), 
     layout->addLayout(bar);
     capabilities_ = hint("");
     layout->addWidget(capabilities_);
-    auto *tabs = new QTabWidget;
-    layout->addWidget(tabs, 1);
+    tabs_ = new QTabWidget;
+    layout->addWidget(tabs_, 1);
+
+    // Tab 0 (Primary): Active Response — Active Blocks & Protected Allowlist
+    auto *arPage = new QWidget;
+    auto *arl = new QVBoxLayout(arPage);
+    auto *blkBar = new QHBoxLayout;
+    blkBar->addWidget(new QLabel(QCoreApplication::translate("NgfwPage", "Активные блокировки IP (с автоснятием по TTL)")));
+    blkBar->addStretch();
+    auto *arBlockBtn = action(QCoreApplication::translate("NgfwPage", "Заблокировать IP…"), "primary");
+    arBlockBtn->setObjectName("arBlockBtn");
+    auto *arUnblockBtn = action(QCoreApplication::translate("NgfwPage", "Разблокировать"));
+    arUnblockBtn->setObjectName("arUnblockBtn");
+    auto *arRefreshBtn = action(QCoreApplication::translate("NgfwPage", "Обновить"));
+    arRefreshBtn->setObjectName("arRefreshBtn");
+    blkBar->addWidget(arBlockBtn);
+    blkBar->addWidget(arUnblockBtn);
+    blkBar->addWidget(arRefreshBtn);
+    arl->addLayout(blkBar);
+
+    arBlocks_ = grid({"IP",
+                      QCoreApplication::translate("NgfwPage", "Режим"),
+                      QCoreApplication::translate("NgfwPage", "Источник"),
+                      QCoreApplication::translate("NgfwPage", "Причина"),
+                      QCoreApplication::translate("NgfwPage", "TTL (мин)"),
+                      QCoreApplication::translate("NgfwPage", "Истекает")});
+    arBlocks_->setObjectName("arBlocksTable");
+    arBlocks_->setColumnWidth(0, 145);
+    arBlocks_->setColumnWidth(1, 110);
+    arBlocks_->setColumnWidth(2, 100);
+    arBlocks_->setColumnWidth(3, 250);
+    arBlocks_->setColumnWidth(4, 95);
+    arl->addWidget(arBlocks_, 3);
+
+    auto *alwBar = new QHBoxLayout;
+    alwBar->addWidget(new QLabel(
+        QCoreApplication::translate("NgfwPage", "Защищённый Allowlist (Anti-Lockout · никогда не блокируется)")));
+    alwBar->addStretch();
+    auto *arAddAllowBtn = action(QCoreApplication::translate("NgfwPage", "＋ Добавить в Allowlist…"));
+    arAddAllowBtn->setObjectName("arAddAllowBtn");
+    auto *arRemoveAllowBtn = action(QCoreApplication::translate("NgfwPage", "Удалить из Allowlist"));
+    arRemoveAllowBtn->setObjectName("arRemoveAllowBtn");
+    alwBar->addWidget(arAddAllowBtn);
+    alwBar->addWidget(arRemoveAllowBtn);
+    arl->addLayout(alwBar);
+
+    arAllowlist_ = grid({QCoreApplication::translate("NgfwPage", "IP / Подсеть"),
+                         QCoreApplication::translate("NgfwPage", "Назначение"),
+                         QCoreApplication::translate("NgfwPage", "Защита")});
+    arAllowlist_->setObjectName("arAllowlistTable");
+    arAllowlist_->setColumnWidth(0, 190);
+    arAllowlist_->setColumnWidth(1, 280);
+    arl->addWidget(arAllowlist_, 2);
+    tabs_->addTab(arPage, QCoreApplication::translate("NgfwPage", "Active Response и Allowlist"));
+
+    connect(arMode_, &QComboBox::currentIndexChanged, this, [this](int) {
+        if (loading_)
+            return;
+        const QString m = arMode_->currentData().toString();
+        try {
+            store_.setActiveResponseMode(m, QStringLiteral("ngfw-ui"));
+            refreshActiveResponse();
+            showStatus(m == QLatin1String("enforce")
+                           ? QCoreApplication::translate(
+                                 "NgfwPage", "Включён режим Enforce: автоматические блокировки применяются с TTL.")
+                           : QCoreApplication::translate(
+                                 "NgfwPage",
+                                 "Включён режим Audit-only (Dry-run): намерения блокировок только логируются."));
+        } catch (const std::exception &e) {
+            showStatus(QString::fromUtf8(e.what()), true);
+        }
+    });
+    connect(arBlockBtn, &QPushButton::clicked, this, &NgfwPage::addActiveBlockDialog);
+    connect(arUnblockBtn, &QPushButton::clicked, this, &NgfwPage::unblockSelected);
+    connect(arRefreshBtn, &QPushButton::clicked, this, [this] {
+        store_.expireActiveBlocks();
+        refreshActiveResponse();
+    });
+    connect(arAddAllowBtn, &QPushButton::clicked, this, &NgfwPage::addAllowlistDialog);
+    connect(arRemoveAllowBtn, &QPushButton::clicked, this, &NgfwPage::removeSelectedAllowlist);
+    connect(&store_, &Store::changed, this, &NgfwPage::refreshActiveResponse);
     auto *rulePage = new QWidget;
     auto *rl = new QVBoxLayout(rulePage);
     auto *rb = new QHBoxLayout;
@@ -170,7 +266,7 @@ NgfwPage::NgfwPage(Store &store, bool demo, QWidget *parent) : QWidget(parent), 
     rl->addWidget(hint(QCoreApplication::translate(
         "NgfwPage", "Linux и DPDK: первое совпадение определяет действие. Windows: блокирующие правила "
                     "имеют приоритет. Двойной щелчок открывает правило.")));
-    tabs->addTab(rulePage, QCoreApplication::translate("NgfwPage", "1. Сетевые правила"));
+    tabs_->addTab(rulePage, QCoreApplication::translate("NgfwPage", "1. Сетевые правила"));
     auto *base = new QWidget;
     auto *form = new QFormLayout(base);
     form->setSpacing(16);
@@ -192,7 +288,7 @@ NgfwPage::NgfwPage(Store &store, bool demo, QWidget *parent) : QWidget(parent), 
         "NgfwPage",
         "Эти действия используются, если пакет не совпал ни с одним правилом. NAT и транзит требуют отдельно "
         "настроенной маршрутизации. Приложение не изменяет адреса интерфейсов и IP forwarding.")));
-    tabs->addTab(base, QCoreApplication::translate("NgfwPage", "2. Политика по умолчанию"));
+    tabs_->addTab(base, QCoreApplication::translate("NgfwPage", "2. Политика по умолчанию"));
     auto *natPage = new QWidget;
     auto *nl = new QVBoxLayout(natPage);
     auto *nb = new QHBoxLayout;
@@ -217,7 +313,7 @@ NgfwPage::NgfwPage(Store &store, bool demo, QWidget *parent) : QWidget(parent), 
         "NgfwPage",
         "NAT поддерживается профилем Linux для IPv4. После преобразования пакет также должен быть "
         "разрешён сетевыми правилами. DNAT — входной интерфейс, SNAT / masquerade — выходной.")));
-    tabs->addTab(natPage, "3. NAT");
+    tabs_->addTab(natPage, "3. NAT");
     auto *inspection = new QWidget;
     auto *il = new QFormLayout(inspection);
     inspectionMode_ =
@@ -239,7 +335,7 @@ NgfwPage::NgfwPage(Store &store, bool demo, QWidget *parent) : QWidget(parent), 
         "NgfwPage", "Проверка открытого HTTP выполняется DPDK. Блокировка действует в inline с двумя "
                     "портами; мониторинг только создаёт события. TLS не расшифровывается. Это сигнатуры "
                     "отдельных пакетов, без сборки TCP-потока.")));
-    tabs->addTab(inspection, QCoreApplication::translate("NgfwPage", "4. Проверка HTTP"));
+    tabs_->addTab(inspection, QCoreApplication::translate("NgfwPage", "4. Проверка HTTP"));
     status_ = hint("");
     status_->setMinimumHeight(34);
     layout->addWidget(status_);
@@ -302,6 +398,181 @@ NgfwPage::NgfwPage(Store &store, bool demo, QWidget *parent) : QWidget(parent), 
 #else
     loadProfile("linux");
 #endif
+    refreshActiveResponse();
+}
+
+void NgfwPage::setPolicyEditorOnly() {
+    demo_ = true;
+    apply_->hide();
+    rollback_->hide();
+    if (arBar_)
+        arBar_->hide();
+    if (tabs_ && tabs_->count() > 1) {
+        tabs_->setTabVisible(0, false);
+        tabs_->setCurrentIndex(1);
+    }
+    showStatus(QCoreApplication::translate(
+        "NgfwPage", "Настройки для группы компьютеров. Политика отправится агентам после сохранения группы."));
+}
+
+void NgfwPage::refreshActiveResponse() {
+    if (!arMode_ || !arBlocks_ || !arAllowlist_)
+        return;
+    const QString mode = store_.activeResponseMode();
+    {
+        QSignalBlocker block(arMode_);
+        const int idx = arMode_->findData(mode);
+        if (idx >= 0)
+            arMode_->setCurrentIndex(idx);
+    }
+    if (arModeHint_) {
+        arModeHint_->setText(
+            mode == QLatin1String("enforce")
+                ? QCoreApplication::translate(
+                      "NgfwPage", "● Enforce: автоблокировки применяются с защитой Allowlist и обязательным TTL")
+                : QCoreApplication::translate(
+                      "NgfwPage", "● Audit-only: автоблокировки записываются в журнал и инциденты без дропа трафика"));
+    }
+    const QString nowIso = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    const auto blocks =
+        store_.rows("SELECT ip,mode,source,reason,ttl_minutes,expires FROM blocked_ips "
+                    "WHERE expires='' OR expires>? ORDER BY created DESC LIMIT 200",
+                    {nowIso});
+    arBlocks_->setRowCount(int(blocks.size()));
+    for (int r = 0; r < blocks.size(); ++r) {
+        const auto &b = blocks[r];
+        const QString ip = b["ip"].toString();
+        const QString bMode = b["mode"].toString() == QLatin1String("audit")
+                                  ? QCoreApplication::translate("NgfwPage", "Audit-only")
+                                  : QCoreApplication::translate("NgfwPage", "Enforce");
+        const QString bSrc = b["source"].toString() == QLatin1String("auto")
+                                 ? QCoreApplication::translate("NgfwPage", "Авто (SIEM)")
+                                 : QCoreApplication::translate("NgfwPage", "Оператор");
+        const QString expRaw = b["expires"].toString();
+        const auto expDt = QDateTime::fromString(expRaw, Qt::ISODateWithMs);
+        const QString expStr = expDt.isValid() ? expDt.toLocalTime().toString("dd.MM HH:mm:ss") : expRaw;
+        const QStringList cells{ip, bMode, bSrc, b["reason"].toString(),
+                                QString::number(b["ttl_minutes"].toInt()), expStr};
+        for (int c = 0; c < cells.size(); ++c) {
+            auto *it = new QTableWidgetItem(cells[c]);
+            it->setData(Qt::UserRole, ip);
+            it->setToolTip(cells[c]);
+            arBlocks_->setItem(r, c, it);
+        }
+    }
+
+    const auto allowRows =
+        store_.rows("SELECT entry,label,system_protected FROM response_allowlist "
+                    "ORDER BY system_protected DESC, entry ASC LIMIT 200");
+    arAllowlist_->setRowCount(int(allowRows.size()));
+    for (int r = 0; r < allowRows.size(); ++r) {
+        const auto &a = allowRows[r];
+        const QString entry = a["entry"].toString();
+        const bool sysProt = a["system_protected"].toInt() != 0;
+        const QString protText = sysProt ? QCoreApplication::translate("NgfwPage", "Системная (неудаляемая)")
+                                         : QCoreApplication::translate("NgfwPage", "Операторская");
+        const QStringList cells{entry, a["label"].toString(), protText};
+        for (int c = 0; c < cells.size(); ++c) {
+            auto *it = new QTableWidgetItem(cells[c]);
+            it->setData(Qt::UserRole, entry);
+            it->setData(Qt::UserRole + 1, sysProt);
+            it->setToolTip(cells[c]);
+            arAllowlist_->setItem(r, c, it);
+        }
+    }
+}
+
+void NgfwPage::addActiveBlockDialog() {
+    QDialog d(this);
+    d.setWindowTitle(QCoreApplication::translate("NgfwPage", "Временная блокировка IP (Active Response)"));
+    auto *f = new QFormLayout(&d);
+    auto *ipEdit = new QLineEdit;
+    ipEdit->setObjectName("arBlockIpEdit");
+    ipEdit->setPlaceholderText("198.51.100.42");
+    auto *ttlSpin = new QSpinBox;
+    ttlSpin->setObjectName("arBlockTtlSpin");
+    ttlSpin->setRange(1, 43200);
+    ttlSpin->setValue(30);
+    ttlSpin->setSuffix(QCoreApplication::translate("NgfwPage", " мин"));
+    auto *reasonEdit = new QLineEdit(QCoreApplication::translate("NgfwPage", "Ручная блокировка Active Response"));
+    reasonEdit->setObjectName("arBlockReasonEdit");
+    f->addRow("IP:", ipEdit);
+    f->addRow(QCoreApplication::translate("NgfwPage", "Обязательный TTL:"), ttlSpin);
+    f->addRow(QCoreApplication::translate("NgfwPage", "Причина:"), reasonEdit);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    f->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    if (d.exec() != QDialog::Accepted)
+        return;
+    try {
+        store_.triggerIpBlock(ipEdit->text().trimmed(), ttlSpin->value(), reasonEdit->text().trimmed(), 0,
+                              QStringLiteral("ngfw-ui"), false);
+        refreshActiveResponse();
+        showStatus(QCoreApplication::translate("NgfwPage", "IP добавлен в список блокировок Active Response."));
+    } catch (const std::exception &e) {
+        showStatus(QString::fromUtf8(e.what()), true);
+    }
+}
+
+void NgfwPage::unblockSelected() {
+    const int row = arBlocks_ ? arBlocks_->currentRow() : -1;
+    if (row < 0 || !arBlocks_->item(row, 0)) {
+        showStatus(QCoreApplication::translate("NgfwPage", "Выберите заблокированный IP в таблице."));
+        return;
+    }
+    const QString ip = arBlocks_->item(row, 0)->data(Qt::UserRole).toString();
+    try {
+        store_.unblockIp(ip, QStringLiteral("ngfw-ui"));
+        refreshActiveResponse();
+        showStatus(QCoreApplication::translate("NgfwPage", "Блокировка снята: ") + ip);
+    } catch (const std::exception &e) {
+        showStatus(QString::fromUtf8(e.what()), true);
+    }
+}
+
+void NgfwPage::addAllowlistDialog() {
+    QDialog d(this);
+    d.setWindowTitle(QCoreApplication::translate("NgfwPage", "Добавить адрес или подсеть в Allowlist"));
+    auto *f = new QFormLayout(&d);
+    auto *entryEdit = new QLineEdit;
+    entryEdit->setObjectName("arAllowEntryEdit");
+    entryEdit->setPlaceholderText("10.255.0.0/24");
+    auto *labelEdit = new QLineEdit;
+    labelEdit->setObjectName("arAllowLabelEdit");
+    labelEdit->setPlaceholderText(QCoreApplication::translate("NgfwPage", "Подсеть управления SOC"));
+    f->addRow(QCoreApplication::translate("NgfwPage", "IP или CIDR:"), entryEdit);
+    f->addRow(QCoreApplication::translate("NgfwPage", "Описание:"), labelEdit);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    f->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    if (d.exec() != QDialog::Accepted)
+        return;
+    try {
+        store_.addAllowlistEntry(entryEdit->text().trimmed(), labelEdit->text().trimmed(), false,
+                                 QStringLiteral("ngfw-ui"));
+        refreshActiveResponse();
+        showStatus(QCoreApplication::translate("NgfwPage", "Запись добавлена в защищённый Allowlist."));
+    } catch (const std::exception &e) {
+        showStatus(QString::fromUtf8(e.what()), true);
+    }
+}
+
+void NgfwPage::removeSelectedAllowlist() {
+    const int row = arAllowlist_ ? arAllowlist_->currentRow() : -1;
+    if (row < 0 || !arAllowlist_->item(row, 0)) {
+        showStatus(QCoreApplication::translate("NgfwPage", "Выберите запись Allowlist в таблице."));
+        return;
+    }
+    const QString entry = arAllowlist_->item(row, 0)->data(Qt::UserRole).toString();
+    try {
+        store_.removeAllowlistEntry(entry, QStringLiteral("ngfw-ui"));
+        refreshActiveResponse();
+        showStatus(QCoreApplication::translate("NgfwPage", "Запись удалена из Allowlist: ") + entry);
+    } catch (const std::exception &e) {
+        showStatus(QString::fromUtf8(e.what()), true);
+    }
 }
 QString NgfwPage::key(const QString &suffix, const QString &backend) const {
     const auto chosen = backend.isEmpty() ? backend_ : backend;

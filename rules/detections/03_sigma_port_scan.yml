@@ -1,0 +1,15 @@
+id: sentinel-port-scan
+title: "Network radar: сканирование портов"
+level: high
+tags:
+  - attack.discovery
+  - attack.t1046
+detection:
+  selection:
+    source: vpp-radar
+    raw.kind: scan
+  condition: selection
+response:
+  action: block_ip
+  target_field: ip
+  ttl_minutes: 30

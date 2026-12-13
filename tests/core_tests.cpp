@@ -3,6 +3,7 @@
 #include "core/enrich.h"
 #include "core/firewall.h"
 #include "core/normalize.h"
+#include "core/rule_loader.h"
 #include "core/scanner.h"
 #include "core/store.h"
 #include "network/engines.h"
@@ -785,6 +786,261 @@ class CoreTests : public QObject {
         store.ingest(failWin);
         store.ingest(okWin);
         QCOMPARE(store.scalar("SELECT COUNT(*) FROM incidents WHERE detection_id='sentinel-seq-bruteforce-then-success'").toInt(), 1);
+    }
+
+    void engineBackendSelectionAndCaptureFallback() {
+        QTemporaryDir dir;
+        QDir root(dir.path());
+        const QString sysfs = dir.filePath("sysfs");
+        QVERIFY(root.mkpath("sysfs/0000:04:00.0/iommu_group"));
+        QVERIFY(root.mkpath("sysfs/vfio-pci"));
+        QFile classFile(root.filePath("sysfs/0000:04:00.0/class"));
+        QVERIFY(classFile.open(QIODevice::WriteOnly));
+        classFile.write("0x020000\n");
+        classFile.close();
+        QVERIFY(QFile::link(root.filePath("sysfs/vfio-pci"), root.filePath("sysfs/0000:04:00.0/driver")));
+
+        const QString memHuge = dir.filePath("meminfo_huge");
+        {
+            QFile f(memHuge);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("MemTotal: 16384000 kB\nHugePages_Total: 128\n");
+        }
+        const QString memNoHuge = dir.filePath("meminfo_nohuge");
+        {
+            QFile f(memNoHuge);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("MemTotal: 16384000 kB\nHugePages_Total: 0\n");
+        }
+
+        // 1. DPDK chosen when binary + hugepages + free vfio-pci/IOMMU NIC exist
+        Engines::BackendProbeOptions opts;
+        opts.sysfsRoot = sysfs;
+        opts.meminfoPath = memHuge;
+        opts.dpdkBinaryAvailable = true;
+        opts.captureBinaryAvailable = true;
+        opts.captureInterface = "eth0";
+        opts.canOpenRawSocket = true;
+        const auto dpdkChoice = Engines::selectBackend(opts);
+        QCOMPARE(dpdkChoice.backend, QString("dpdk"));
+        QVERIFY(dpdkChoice.ealArgs.contains("0000:04:00.0"));
+
+        // 2. Seamless fallback to AF_PACKET/libpcap when hugepages are 0 or port is busy
+        opts.meminfoPath = memNoHuge;
+        const auto capChoice = Engines::selectBackend(opts);
+        QCOMPARE(capChoice.backend, QString("capture"));
+        QCOMPARE(capChoice.interfaceName, QString("eth0"));
+
+        // 3. Safe fallback to bundled PCAP when no capture interface or no CAP_NET_RAW
+        opts.canOpenRawSocket = false;
+        const auto pcapChoice = Engines::selectBackend(opts);
+        QCOMPARE(pcapChoice.backend, QString("pcap-fallback"));
+
+        // 4. Real packet inspection through siem-capture on samples/http-lab.pcap (zero DPDK required)
+        const auto captureSample = QFINDTESTDATA("../samples/http-lab.pcap");
+        QVERIFY(!captureSample.isEmpty());
+        Store store(dir.filePath("capture.sqlite"));
+        Engines engines(store);
+        QVERIFY(engines.startCapture({"--pcap", captureSample, "--once"}));
+        QTRY_VERIFY_WITH_TIMEOUT(!engines.stats.isEmpty() && !engines.dpdkRunning, 6000);
+        QCOMPARE(engines.stats["packets"].toInt(), 3);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM events WHERE source='NDR Capture'").toInt(), 3);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM incidents").toInt(), 2);
+    }
+
+    void externalRulesHotReloadAndFallback() {
+        QTemporaryDir dir;
+        Store store(dir.filePath("hotreload.sqlite"));
+
+        // 1. Empty directory falls back cleanly to minimal emergency rules (3 detections + 1 sequence)
+        const QString emptyDir = dir.filePath("empty-rules");
+        QVERIFY(QDir().mkpath(emptyDir));
+        store.setRulesDirectory(emptyDir);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM detection_rules WHERE builtin=1").toInt(), 3);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM sequence_rules WHERE builtin=1").toInt(), 1);
+
+        // 2. Write a custom YAML Sigma rule into detections/ and verify hot-reload without restart
+        const QString liveDir = dir.filePath("live-rules");
+        QVERIFY(QDir().mkpath(liveDir + "/detections"));
+        QFile f1(liveDir + "/detections/01_custom_sudo.yml");
+        QVERIFY(f1.open(QIODevice::WriteOnly));
+        f1.write("id: live-yaml-sudo-alert\n"
+                 "title: Suspicious sudo command\n"
+                 "level: high\n"
+                 "tags:\n"
+                 "  - attack.privilege_escalation\n"
+                 "  - attack.t1548\n"
+                 "detection:\n"
+                 "  selection:\n"
+                 "    message|contains: shadow_dump\n"
+                 "  condition: selection\n");
+        f1.close();
+        store.setRulesDirectory(liveDir);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM detection_rules WHERE builtin=1").toInt(), 1);
+
+        Event e1;
+        e1.host = "srv-01";
+        e1.source = "Syslog";
+        e1.severity = "low";
+        e1.message = "sudo: shadow_dump executed";
+        store.ingest(e1);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM incidents WHERE detection_id='live-yaml-sudo-alert'").toInt(), 1);
+
+        // 3. Add a second YAML rule file on disk while Store is running -> reloadRulesFromDisk picks it up
+        QFile f2(liveDir + "/detections/02_hot_added.yml");
+        QVERIFY(f2.open(QIODevice::WriteOnly));
+        f2.write("id: live-hot-added-rule\n"
+                 "title: Hot-reloaded canary alert\n"
+                 "level: critical\n"
+                 "detection:\n"
+                 "  selection:\n"
+                 "    message|contains: canary_token_triggered\n"
+                 "  condition: selection\n");
+        f2.close();
+        const auto reloadRes = store.reloadRulesFromDisk(false);
+        QVERIFY(reloadRes["reloaded"].toBool());
+        QCOMPARE(reloadRes["detections"].toInt(), 2);
+
+        Event e2;
+        e2.host = "srv-02";
+        e2.source = "Syslog";
+        e2.severity = "low";
+        e2.message = "alert: canary_token_triggered on endpoint";
+        store.ingest(e2);
+        QCOMPARE(store.scalar("SELECT COUNT(*) FROM incidents WHERE detection_id='live-hot-added-rule'").toInt(), 1);
+    }
+
+    void incidentWorkflowAndAssetIocEnrichment() {
+        QTemporaryDir dir;
+        Store store(dir.filePath("workflow.sqlite"));
+
+        // 1. Preload asset directory with role, criticality, owner, tags
+        QJsonArray assetDir{
+            QJsonObject{{"host", "dc-prod-01"},
+                        {"ip", "10.20.0.10"},
+                        {"role", "domain_controller"},
+                        {"criticality", "critical"},
+                        {"owner", "ad-team"},
+                        {"tags", QJsonArray{"tier0", "corp"}}},
+        };
+        QCOMPARE(store.loadAssetDirectory(assetDir), 1);
+
+        // 2. Load IOC indicator and ingest event on dc-prod-01 -> verify asset + IOC risk tags
+        store.exec("INSERT INTO ioc(type,value,source,expires,added) VALUES('ip','198.51.100.77','threat-feed','',?)",
+                   {QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)});
+        store.invalidateIoc();
+
+        Event ev;
+        ev.host = "dc-prod-01";
+        ev.ip = "198.51.100.77";
+        ev.source = "Suricata";
+        ev.severity = "medium";
+        ev.message = "Outbound connection to C2";
+        const qint64 evId = store.ingest(ev);
+        QVERIFY(evId > 0);
+
+        const auto fieldsJson =
+            QJsonDocument::fromJson(store.scalar("SELECT fields FROM events WHERE id=?", {evId}).toString().toUtf8())
+                .object();
+        QCOMPARE(fieldsJson["asset.role"].toString(), QString("domain_controller"));
+        QCOMPARE(fieldsJson["asset.criticality"].toString(), QString("critical"));
+        QCOMPARE(fieldsJson["asset.owner"].toString(), QString("ad-team"));
+        QCOMPARE(fieldsJson["threat.indicator.matched"].toString(), QString("198.51.100.77"));
+        const auto riskTags = fieldsJson["risk.tags"].toArray();
+        QVERIFY(riskTags.contains(QJsonValue("role:domain_controller")));
+        QVERIFY(riskTags.contains(QJsonValue("asset:critical")));
+        QVERIFY(riskTags.contains(QJsonValue("ioc:ip")));
+        QVERIFY(riskTags.contains(QJsonValue("risk:high")));
+
+        // 3. Verify Incident Workflow: New -> In Progress -> Resolved -> reopened -> False Positive + history
+        const auto incRows = store.rows("SELECT * FROM incidents WHERE detection_id='sentinel-ioc-match'");
+        QCOMPARE(incRows.size(), 1);
+        const qint64 incId = incRows[0]["id"].toLongLong();
+        QCOMPARE(incRows[0]["status"].toString(), QString("New"));
+        QCOMPARE(incRows[0]["severity"].toString(), QString("critical")); // escalated from high due to critical asset!
+        QVERIFY(!incRows[0]["created_at"].toString().isEmpty());
+        QVERIFY(incRows[0]["closed_at"].toString().isEmpty());
+
+        store.updateIncidentWorkflow(incId, "In Progress", "sec-analyst", "Triaging DC alert", "alice", true);
+        auto cur = store.rows("SELECT * FROM incidents WHERE id=?", {incId}).first();
+        QCOMPARE(cur["status"].toString(), QString("In Progress"));
+        QCOMPARE(cur["assignee"].toString(), QString("sec-analyst"));
+        QVERIFY(cur["closed_at"].toString().isEmpty());
+
+        store.updateIncidentWorkflow(incId, "Resolved", "sec-analyst", "Blocked C2 at perimeter", "alice", true);
+        cur = store.rows("SELECT * FROM incidents WHERE id=?", {incId}).first();
+        QCOMPARE(cur["status"].toString(), QString("Resolved"));
+        QVERIFY(!cur["closed_at"].toString().isEmpty());
+
+        // Reopening clears closed_at
+        store.updateIncidentWorkflow(incId, "In Progress", "sec-analyst", "Re-checking secondary host", "bob", false);
+        cur = store.rows("SELECT * FROM incidents WHERE id=?", {incId}).first();
+        QCOMPARE(cur["status"].toString(), QString("In Progress"));
+        QVERIFY(cur["closed_at"].toString().isEmpty());
+
+        // Closing as False Positive populates closed_at again
+        store.updateIncidentWorkflow(incId, "False Positive", "sec-lead", "Authorized red-team drill", "lead", true);
+        cur = store.rows("SELECT * FROM incidents WHERE id=?", {incId}).first();
+        QCOMPARE(cur["status"].toString(), QString("False Positive"));
+        QCOMPARE(cur["assignee"].toString(), QString("sec-lead"));
+        QVERIFY(!cur["closed_at"].toString().isEmpty());
+
+        const auto hist = store.incidentHistory(incId);
+        QCOMPARE(hist.size(), 5); // initial New + 4 transitions
+        QCOMPARE(hist[0]["new_status"].toString(), QString("New"));
+        QCOMPARE(hist[1]["new_status"].toString(), QString("In Progress"));
+        QCOMPARE(hist[2]["new_status"].toString(), QString("Resolved"));
+        QCOMPARE(hist[3]["new_status"].toString(), QString("In Progress"));
+        QCOMPARE(hist[4]["new_status"].toString(), QString("False Positive"));
+        QCOMPARE(hist[4]["actor"].toString(), QString("lead"));
+    }
+
+    void firewallHelperInjectionAndAntiLockoutValidation() {
+        const QStringList allowlist{"10.10.0.5", "10.255.0.0/24", "2001:db8:99::/48"};
+
+        // 1. Strict IP/CIDR/TTL & Anti-Lockout checks (including IPv4-mapped IPv6 bypass attempts)
+        QVERIFY(!validateActiveResponseBan("1.2.3.4; flush ruleset", 300, allowlist).isEmpty());
+        QVERIFY(!validateActiveResponseBan("1.2.3.4\nadd rule", 300, allowlist).isEmpty());
+        QVERIFY(!validateActiveResponseBan("198.51.100.10/24", 300, allowlist).isEmpty());
+        QVERIFY(!validateActiveResponseBan("198.51.100.10", 10, allowlist).isEmpty()); // TTL < 60s rejected
+        QVERIFY(!validateActiveResponseBan("127.0.0.1", 300, allowlist).isEmpty());
+        QVERIFY(!validateActiveResponseBan("::1", 300, allowlist).isEmpty());
+        QVERIFY(!validateActiveResponseBan("::ffff:127.0.0.1", 300, allowlist).isEmpty());
+        QVERIFY(!validateActiveResponseBan("169.254.10.20", 300, allowlist).isEmpty());
+        QVERIFY(!validateActiveResponseBan("10.10.0.5", 300, allowlist).isEmpty());       // SIEM Server IP
+        QVERIFY(!validateActiveResponseBan("::ffff:10.10.0.5", 300, allowlist).isEmpty()); // IPv4-mapped Server IP
+        QVERIFY(!validateActiveResponseBan("10.255.0.42", 300, allowlist).isEmpty());      // Management subnet
+        QVERIFY(!validateActiveResponseBan("2001:db8:99::1", 300, allowlist).isEmpty());   // IPv6 allowlist
+        QVERIFY(validateActiveResponseBan("198.51.100.88", 600, allowlist).isEmpty());
+
+        // 2. Compiled nftables Active Response places loopback & allowlist accept rules ABOVE @ban4/@ban6 drop
+        QString err;
+        const QString nftScript =
+            compileNftActiveResponse({{"198.51.100.88", 600}, {"2001:db8:dead::2", 900}}, allowlist, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(nftScript.contains("198.51.100.88 timeout 600s"));
+        const int allowPos = nftScript.indexOf("ip saddr 10.255.0.0/24 counter accept");
+        const int dropPos = nftScript.indexOf("ip saddr @ban4 counter drop");
+        QVERIFY(allowPos > 0 && dropPos > allowPos);
+
+        // 3. Test siem-firewall-helper binary directly via QProcess (zero shell)
+        const QString helperBin = QDir(QCoreApplication::applicationDirPath()).filePath("siem-firewall-helper");
+        QVERIFY2(QFile::exists(helperBin), qPrintable(helperBin));
+        auto runHelper = [&](const QStringList &args, QString *stdOut = nullptr) {
+            QProcess p;
+            p.start(helperBin, args);
+            if (!p.waitForFinished(5000))
+                return -1;
+            if (stdOut)
+                *stdOut = QString::fromUtf8(p.readAllStandardOutput());
+            return p.exitCode();
+        };
+        QCOMPARE(runHelper({"--ban-ip", "1.2.3.4; rm -rf /", "--ttl", "300", "--audit-only"}), 2);
+        QCOMPARE(runHelper({"--ban-ip", "127.0.0.1", "--ttl", "300", "--audit-only"}), 2);
+        QCOMPARE(runHelper({"--ban-ip", "10.255.0.12", "--ttl", "300", "--allow", "10.255.0.0/24", "--audit-only"}), 2);
+        QString outText;
+        QCOMPARE(runHelper({"--ban-ip", "198.51.100.88", "--ttl", "600", "--audit-only"}, &outText), 0);
+        QVERIFY(outText.contains("[AUDIT-ONLY] Would ban 198.51.100.88 ttl=600s"));
     }
 };
 QTEST_GUILESS_MAIN(CoreTests)

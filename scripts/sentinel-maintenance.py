@@ -382,7 +382,7 @@ def archive_events(args):
         try:
             sql = (f"SELECT {','.join(cols)} FROM events WHERE time < ? "
                    "AND id NOT IN (SELECT event_id FROM incidents WHERE event_id IS NOT NULL "
-                   "AND status IN ('open', 'investigating')) ORDER BY id")
+                   "AND status IN ('open', 'investigating', 'New', 'In Progress')) ORDER BY id")
             for row in conn.execute(sql, (cutoff_iso,)):
                 rec = dict(zip(cols, row))
                 archived_ids.append(int(rec["id"]))
@@ -395,7 +395,7 @@ def archive_events(args):
             sql = ("SELECT row_to_json(t)::text FROM ("
                    f"SELECT {','.join(cols)} FROM events WHERE time < :'cutoff' "
                    "AND id NOT IN (SELECT event_id FROM incidents WHERE event_id IS NOT NULL "
-                   "AND status IN ('open', 'investigating')) ORDER BY id) t")
+                   "AND status IN ('open', 'investigating', 'New', 'In Progress')) ORDER BY id) t")
             raw_out = run(["psql", "-X", "--no-password", "-v", "ON_ERROR_STOP=1",
                            "-v", f"cutoff={cutoff_iso}", "-Atc", sql], args.timeout, env)
         for line in raw_out.splitlines():
@@ -454,7 +454,7 @@ def archive_events(args):
                 with database_environment(config) as env:
                     del_sql = ("DELETE FROM events WHERE time < :'cutoff' AND id <= :max_id "
                                "AND id NOT IN (SELECT event_id FROM incidents WHERE event_id IS NOT NULL "
-                               "AND status IN ('open', 'investigating'))")
+                               "AND status IN ('open', 'investigating', 'New', 'In Progress'))")
                     run(["psql", "-X", "--no-password", "-v", "ON_ERROR_STOP=1",
                          "-v", f"cutoff={cutoff_iso}", "-v", f"max_id={max_id}", "-c", del_sql],
                         args.timeout, env)

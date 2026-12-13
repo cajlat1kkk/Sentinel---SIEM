@@ -1,0 +1,22 @@
+id: sentinel-ssh-brute-force
+title: Перебор паролей SSH
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1110
+logsource:
+  product: linux
+detection:
+  selection:
+    event.provider: sshd
+    event.outcome: failure
+  condition: selection
+threshold:
+  count: 10
+  window_seconds: 300
+  group_by:
+    - source.ip
+response:
+  action: block_ip
+  target_field: source.ip
+  ttl_minutes: 30

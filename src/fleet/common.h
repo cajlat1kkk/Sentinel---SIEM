@@ -17,6 +17,17 @@ QSslConfiguration tlsConfiguration(const QJsonObject &config);
 QString certificateId(const QString &path);
 QJsonObject eventJson(const Event &event);
 DatabaseConfig databaseConfig(const QJsonObject &config);
+struct AgentCapabilities {
+    bool collector = true;
+    bool firewall = false;
+    bool antivirus = true;
+    QString antivirusEngine = QStringLiteral("auto"); // "auto", "clamd", "clamscan", "builtin", "off"
+
+    QJsonArray activeModules() const;
+    QJsonObject toJson() const;
+};
+
+AgentCapabilities parseAgentCapabilities(const QJsonObject &config);
 QString validateEndpointPolicy(const QJsonObject &policy);
 QJsonObject defaultEndpointPolicy();
 QString nativeBackend();

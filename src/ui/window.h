@@ -77,7 +77,8 @@ class Window : public QMainWindow {
     QLabel *title_ = nullptr, *subtitle_ = nullptr, *notice_ = nullptr, *collectorState_ = nullptr,
            *scanStatus_ = nullptr, *dpdkState_ = nullptr, *vppState_ = nullptr, *footer_ = nullptr;
     QLineEdit *search_ = nullptr, *scanPath_ = nullptr, *vppSocket_ = nullptr, *ealArgs_ = nullptr;
-    QComboBox *range_ = nullptr, *severity_ = nullptr;
+    QComboBox *range_ = nullptr, *severity_ = nullptr, *captureIface_ = nullptr,
+              *settingsCaptureIface_ = nullptr;
     QLineEdit *eventHostFilter_ = nullptr, *eventCodeFilter_ = nullptr, *eventUserFilter_ = nullptr;
     QTableWidget *events_ = nullptr, *alerts_ = nullptr, *incidents_ = nullptr, *assets_ = nullptr,
                  *latest_ = nullptr, *rules_ = nullptr, *findings_ = nullptr, *quarantine_ = nullptr,
@@ -88,7 +89,7 @@ class Window : public QMainWindow {
     QTableWidget *blockedIpsTable_ = nullptr, *detectionsTable_ = nullptr, *sequencesTable_ = nullptr,
                  *iocTable_ = nullptr;
     QTableWidget *radarFlowsTable_ = nullptr, *radarTopTable_ = nullptr;
-    QComboBox *groupCombo_ = nullptr;
+    QComboBox *groupCombo_ = nullptr, *arFleetModeCombo_ = nullptr;
     QLabel *radarStatusLabel_ = nullptr;
     QTabWidget *assetsTabs_ = nullptr, *rulesTabs_ = nullptr;
     QList<QWidget *> adminControls_, analystControls_;
